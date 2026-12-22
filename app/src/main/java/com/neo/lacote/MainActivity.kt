@@ -3,6 +3,8 @@ package com.neo.lacote
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -95,10 +97,14 @@ class MainActivity : Activity() {
     inner class Bridge {
         @JavascriptInterface fun ready() = runOnUiThread { ready = true; openPending() }
 
-        @JavascriptInterface fun fetch(id: Int, url: String) {
+        @JavascriptInterface fun fetch(id: Int, url: String) = run(id) { Net.get(url) }
+
+        @JavascriptInterface fun fetchCrumb(id: Int, url: String) = run(id) { Net.getWithCrumb(url) }
+
+        private fun run(id: Int, load: () -> String) {
             pool.execute {
                 val code = try {
-                    "onNet($id,true,${JSONObject.quote(Net.get(url))})"
+                    "onNet($id,true,${JSONObject.quote(load())})"
                 } catch (e: Exception) {
                     "onNet($id,false,${JSONObject.quote(e.message ?: "Erreur")})"
                 }
@@ -120,6 +126,15 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun askNotif() = runOnUiThread {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+
+        /** Ouvre Trade Republic ; l'achat se fait et se valide là-bas. Le code est aussi copié pour la recherche. */
+        @JavascriptInterface fun tradeRepublic(isin: String, text: String) = runOnUiThread {
+            getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("La Cote", text))
+            val app = "de.traderepublic.app"
+            val direct = Intent(Intent.ACTION_VIEW, Uri.parse("traderepublic://instrument/" + Uri.encode(isin))).setPackage(app)
+            val tries = listOfNotNull(if (isin.isEmpty()) null else direct, packageManager.getLaunchIntentForPackage(app), Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$app")))
+            tries.any { try { startActivity(it); true } catch (e: Exception) { false } }
         }
 
         @JavascriptInterface fun version() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"

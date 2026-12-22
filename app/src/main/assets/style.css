@@ -90,3 +90,10 @@ form.add .field{margin:0;flex:1;min-width:0;width:auto}
 @media(prefers-reduced-motion:reduce){*{animation:none!important}}
 #update{display:flex;align-items:center;gap:12px;padding:10px 16px;background:var(--soft);font-size:15px}
 #update span{flex:1}#update small{display:block;color:var(--mute);font-size:13px}#update .btn{min-height:44px}#update .btn:disabled{opacity:.6}
+.btn.wide{display:block;width:calc(100% - 32px);margin:14px 16px 0;text-align:center}.btn:disabled{opacity:.6}
+.votes{display:flex;gap:2px;height:12px;margin:6px 16px 8px}.votes i{border-radius:2px;background:currentColor}.votes .mid{color:var(--mute)}
+.votes-l{display:flex;justify-content:space-between;padding:0 16px}.votes-l b{font:700 18px var(--num)}
+.mv{font-size:14px;text-align:right;max-width:150px}
+.tip{background:var(--panel);color:var(--ink);border:1px solid var(--mute);font-size:16px;line-height:1.2}.tip small{display:block;color:var(--mute);font-size:12.5px;font-weight:400}
+.chart svg{height:240px}
+.tip b{font:inherit}

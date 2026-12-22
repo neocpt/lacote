@@ -41,6 +41,21 @@ const Core = {
   },
   // "1 234,56" -> 1234.56
   number(s) { const x = parseFloat(String(s).replace(/[\s\u00a0\u202f]/g, '').replace(',', '.')); return isFinite(x) && x > 0 ? x : null; },
+  // Note d'une banque -> acheter / garder / vendre
+  grade(g) {
+    g = String(g || '').toLowerCase();
+    if (/sell|under|reduce|negative/.test(g)) return 'Vendre';
+    if (/buy|outperform|overweight|positive|accumulate|add/.test(g)) return 'Acheter';
+    if (/hold|neutral|equal|in-line|perform|mixed/.test(g)) return 'Garder';
+    return g ? g[0].toUpperCase() + g.slice(1) : '';
+  },
+  // Mouvement déclaré par un grand investisseur : "Add 7.15%" -> "+7,15 % d'actions"
+  move(t) {
+    const m = String(t || '').trim().match(/^(Add|Reduce|Buy|Sell)\s*([\d.]+)?/i);
+    if (!m) return { dir: 0, text: 'Position inchangée' };
+    const k = m[1].toLowerCase(), n = (m[2] || '').replace('.', ',');
+    return k === 'buy' ? { dir: 1, text: 'Vient d\'acheter' } : k === 'add' ? { dir: 1, text: `A acheté ${n} % de plus` } : k === 'sell' ? { dir: -1, text: 'A vendu' } : { dir: -1, text: `A réduit de ${n} %` };
+  },
   // Version publiée sur GitHub -> { v, url, notes } si elle est plus récente
   update(rel, current) {
     const v = parseInt(String(rel.tag_name || '').replace(/^v/, ''), 10), f = (rel.assets || []).find(a => a.name === 'lacote.apk');
