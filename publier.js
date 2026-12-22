@@ -13,7 +13,7 @@ const v = first ? old : old + 1;
 fs.writeFileSync('gradle.properties', props.replace(/appVersion=\d+/, 'appVersion=' + v));
 process.env.JAVA_HOME = 'C:\\Program Files\\Android\\Android Studio\\jbr';
 try {
-  execFileSync('cmd', ['/c', 'gradlew.bat', 'assembleRelease', '-q'], { stdio: 'inherit' });
+  execFileSync('cmd', ['/c', path.join(__dirname, 'gradlew.bat'), 'assembleRelease', '-q'], { stdio: 'inherit' });
 } catch (e) { fs.writeFileSync('gradle.properties', props); throw e; }
 const apk = path.join('app', 'build', 'lacote.apk');
 fs.copyFileSync('app/build/outputs/apk/release/app-release.apk', apk);
