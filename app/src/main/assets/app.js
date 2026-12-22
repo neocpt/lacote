@@ -192,7 +192,7 @@ function renderCurve() {
   const all = Core.curve(tx, keyOf, H, ETF, start, now);
   if (all.length < 2) return note(all.length ? 'La courbe commencera avec les prochains cours.' : "Pas d'historique de cours pour tes valeurs.");
   // Point de départ : le dernier cours avant la période. "1 jour" part de la clôture précédant la dernière séance, comme « Aujourd'hui ».
-  const begin = p => { if (!p[3]) return 0; const c = p[3] === 1 ? all.at(-2).d.slice(0, 10) : Core.stamp(Date.now() - p[3] * 864e5); return all.findLastIndex(r => r.d < c); };
+  const begin = p => { if (!p[3]) return 0; const c = p[3] === 1 ? (all.slice(0, -1).findLast(r => r.own) || all[0]).d.slice(0, 10) : Core.stamp(Date.now() - p[3] * 864e5); return all.findLastIndex(r => r.d < c); };
   const periods = PERIODS.filter(p => begin(p) >= 0), cur = periods.find(p => p[0] === conf.wr) || periods.at(-1), versus = conf.wm === 'e';
   const from = begin(cur), rows = all.slice(from), close = rows[0].d.slice(0, 10) >= start || cur[3] && cur[3] <= 30;
   if (close && !fine.t && !fineFail) return note('Chargement de la courbe…');
@@ -206,7 +206,7 @@ function renderCurve() {
     ${periods.length > 1 ? `<div class="chips">${periods.map(p => chip('w-period', p[0], p === cur, p[1])).join('')}</div>` : ''}
     <p class="note">${versus ? "Comme si tu avais mis le même argent, les mêmes jours, dans l'ETF iShares Core MSCI World (sans frais d'achat)." : 'Le gain total compte aussi tes ventes et tes dividendes.'}${lost.length ? ` Pas dans la courbe, faute d'historique : ${esc(lost.join(', '))}.` : ''}</p>`;
   // Sur une longue période, un point par jour suffit
-  drawCurve(rows.map((r, i) => versus ? [r.d, cmp[i].me, cmp[i].etf] : [r.d, r.v, r.cost]).filter((p, i) => close || !i || i === rows.length - 1 || rows[i + 1].d.slice(0, 10) !== p[0].slice(0, 10)), versus, cur[3] === 1);
+  drawCurve(rows.flatMap((r, i) => versus ? [[r.d, cmp[i].me, cmp[i].etf]] : r.own || !i ? [[r.d, r.v, r.cost]] : []).filter((p, i, l) => close || !i || i === l.length - 1 || l[i + 1][0].slice(0, 10) !== p[0].slice(0, 10)), versus, cur[3] === 1);
 }
 // pts : [moment, ma courbe, courbe de comparaison]
 function drawCurve(pts, versus, oneDay) {
@@ -710,7 +710,7 @@ function openSettings() {
 let upd = null;
 async function checkUpdate(manual) {
   if (!N) return;
-  if (!manual && Date.now() - load('updTime', 0) < 6 * 36e5 && !load('upd', null)) return;
+  if (!manual && Date.now() - load('updTime', 0) < 36e5 && !load('upd', null)) return;
   try {
     upd = Core.update(JSON.parse(await get('https://api.github.com/repos/neocpt/lacote/releases/latest')), N.version());
     save('updTime', Date.now()); save('upd', upd && upd.v);
