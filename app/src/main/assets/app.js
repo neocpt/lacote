@@ -41,6 +41,7 @@ const SOURCES = [
 let watch = load('watch', []), saved = load('saved', []), alerts = load('alerts', []), read = load('read', []);
 let conf = { off: ['cnbc'], feeds: [], hero: '^FCHI', sort: 'mine', hide: false, remind: true, ...load('conf', {}) };
 let Q = load('quotes', {}), news = load('news', { t: 0, list: [] });
+let alias = load('alias', {}), todo = [];
 let tx = load('tx', []), symOf = load('symOf', {}), pending = null;
 let tab = 'markets', filter = 'all', shown = 40, mine = { t: 0, list: [] }, newsFail = [], sheet = null, quoteTime = load('quoteTime', 0), offline = false;
 const sources = () => SOURCES.concat(conf.feeds.map(f => [f.id, f.n, f.u]));
@@ -141,13 +142,13 @@ const euro = (x, sign) => conf.hide ? '•••' : (sign ? signed(x) : nf(x, 2)
 const parts = q => conf.hide ? '•••' : q.toLocaleString('fr-FR', { maximumFractionDigits: 4 }) + (q >= 2 ? ' parts' : ' part');
 const gainHtml = (g, base) => `<span class="${cls(g)}">${euro(g, true)}${base > 0 ? ` (${signed(g / base * 100)} %)` : ''}</span>`;
 function renderWallet() {
-  const w = wallet(), both = w.held.filter(p => p.src.size > 1);
+  const w = wallet(), both = w.held.filter(p => p.src.has('me') && p.src.size > 1), top = notifTop();
   if (!w.held.length) {
-    $('tab-wallet').innerHTML = `<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
+    $('tab-wallet').innerHTML = `${top}<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
       <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div>`;
     return;
   }
-  $('tab-wallet').innerHTML = `<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
+  $('tab-wallet').innerHTML = `${top}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
       <dl class="lines"><div><dt>Aujourd'hui</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
       ${w.cost > 0 ? `<div><dt>Depuis l'achat</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
@@ -163,18 +164,69 @@ function renderWallet() {
     + `<div class="two"><button class="btn" data-act="import">Mettre à jour</button><button class="btn soft" data-act="search">Noter un achat</button></div>
       <p class="note">Valeur estimée avec les cours Yahoo, un peu différente de celle de Trade Republic. Le portefeuille reste sur ce téléphone.</p>`;
 }
+/* ---------- Achats et ventes lus dans les notifications ---------- */
+const listening = () => !!N && N.listening();
+const dropTrade = id => N ? N.dropTrade(id) : save('trn', load('trn', []).filter(x => x.id !== id));
+const knownValues = () => [...wallet().held.map(p => ({ s: p.key, n: p.n })), ...watch.map(w => ({ s: w.s, n: w.n }))].filter((x, i, l) => l.findIndex(y => y.s === x.s) === i);
+const titleKey = x => Core.fold(x.title + ' ' + x.text).replace(/[\d.,]+/g, '').replace(/\s+/g, ' ').trim();
+const addTrade = (id, t, v, dir, q, cash) => { tx.push({ id, d: new Date(t).toISOString(), i: v.i || '', s: v.s, n: v.n, a: '', src: 'tn', k: 't', q: dir * q, cash: -dir * cash }); save('tx', tx); dropTrade(id); };
+// Ajoute ce qui est clair, met le reste dans "todo" pour que l'utilisateur complète
+function takeTrades() {
+  let added = 0; todo = [];
+  for (const x of load('trn', [])) {
+    if (tx.some(t => t.id === x.id)) { dropTrade(x.id); continue; }
+    const r = Core.tradeNotif(x.title, x.text);
+    if (!r) { dropTrade(x.id); continue; }
+    const all = x.title + ' ' + x.text, owned = r.isin && Object.keys(symOf).includes(r.isin) ? symOf[r.isin].s : '';
+    const known = knownValues(), hits = owned ? [{ s: owned, n: known.find(k => k.s === owned)?.n || r.isin }] : r.isin ? [] : Core.named(all, known);
+    const v = hits.length === 1 ? hits[0] : null, cash = r.total || r.q * r.price;
+    // Prix très loin du cours : sans doute mal lu
+    const quote = v && Q[v.s], f = quote && Core.fx(quote.c), rate = f && (f.fx ? Q[f.fx]?.p : 1), now = rate ? quote.p / rate / f.k : 0;
+    const held = v && wallet().held.find(p => p.key === v.s)?.q || 0;
+    if (r.sure && v && now && Math.abs(cash / r.q / now - 1) < .3 && (r.dir > 0 || r.q <= held + 1e-6)) { addTrade(x.id, x.t, v, r.dir, r.q, cash); added++; }
+    else todo.push({ ...x, r, hits: hits.length ? hits : alias[titleKey(x)] ? [alias[titleKey(x)]] : [] });
+  }
+  if (added) { share(); toast(added > 1 ? added + ' opérations ajoutées au portefeuille' : 'Opération ajoutée au portefeuille'); }
+}
+function notifTop() {
+  return todo.map(x => `<button class="row plain" data-act="complete" data-id="${esc(x.id)}"><span><span class="n">${esc(x.title || 'Trade Republic')}</span><small>${esc(x.text)}</small></span><span class="v"><span class="todo">À compléter</span></span></button>`).join('')
+    + (N && !listening() ? '<div class="two"><button class="btn soft" data-act="listen">Ajouter mes achats automatiquement</button></div>' : '');
+}
+function openListen() {
+  const on = listening();
+  showSheet({ kind: 'listen' }, 'Achats automatiques', `<p class="trend">${on ? '<b>Activé.</b> La Cote repère tes achats et tes ventes dans les notifications de Trade Republic.' : 'Quand Trade Republic annonce un ordre exécuté, La Cote peut le noter dans ton portefeuille.'}</p>
+    <p class="note">L'accès donné par Android couvre les notifications de toutes tes applis. La Cote ne lit que celles de Trade Republic, et rien ne sort du téléphone.</p>
+    <p class="note">Les achats sont ajoutés quand tu ouvres La Cote. S'il manque le nombre de parts ou le prix, elle te demande de compléter.</p>
+    <button class="btn wide${on ? ' soft' : ''}" data-act="allow">${on ? "Retirer l'accès" : "Donner l'accès"}</button>
+    ${on ? '' : `<details><summary>Android refuse l'accès ?</summary><ol class="steps"><li>Essaie une première fois avec le bouton ci-dessus.</li><li>Ouvre la fiche de La Cote avec le bouton ci-dessous.</li><li>Touche les trois points en haut à droite, puis « Autoriser les paramètres restreints ».</li><li>Reviens ici et recommence.</li></ol><button class="btn wide soft" data-act="app-info">Ouvrir la fiche de La Cote</button></details>`}`);
+}
+function openComplete(id) {
+  const x = todo.find(t => t.id === id); if (!x) return;
+  const r = x.r, unit = r.price || (r.q && r.total ? r.total / r.q : 0), show = v => v ? String(+v.toFixed(6)).replace('.', ',') : '';
+  showSheet({ kind: 'complete', x, v: x.hits.length === 1 ? x.hits[0] : null }, 'Compléter', `<p class="trend"><b>${esc(x.title)}</b><br>${esc(x.text)}</p>
+    <h3>Quelle valeur ?</h3><div class="chips wrap" id="tn-v"></div>
+    <form class="add" id="tn-find"><input class="field" id="tn-n" autocomplete="off" placeholder="Autre valeur : nom ou ISIN" aria-label="Chercher une valeur"><button class="btn">Chercher</button></form>
+    <h3>L'opération</h3><form class="grid" id="tn-form"><select class="field" id="tn-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1"${r.dir < 0 ? ' selected' : ''}>Vente</option></select>
+      <input class="field" id="tn-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts" value="${show(r.q)}">
+      <input class="field" id="tn-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros" value="${show(unit)}">
+      <input class="field" id="tn-t" inputmode="decimal" autocomplete="off" placeholder="ou montant total en €" aria-label="Montant total en euros" value="${unit ? '' : show(r.total)}"><button class="btn">Ajouter au portefeuille</button></form>
+    <button class="btn wide soft" data-act="ignore" data-id="${esc(id)}">Ce n'est pas un achat ou une vente</button>`);
+  sheet.list = x.hits.length ? x.hits : knownValues();
+  drawValues();
+}
+const drawValues = () => { $('tn-v').innerHTML = sheet.list.map(v => `<button class="chip" data-act="value" data-s="${esc(v.s)}" aria-pressed="${sheet.v?.s === v.s}">${esc(v.n)}</button>`).join('') || '<p class="note">Cherche la valeur ci-dessous.</p>'; };
 function openImport() {
   const last = load('txTime', 0);
   showSheet({ kind: 'import' }, 'Importer de Trade Republic', `<ol class="steps"><li>Ouvre Trade Republic avec le bouton ci-dessous.</li><li>Va dans ton profil, puis « Relevés » et « Export des transactions ». Les noms peuvent varier un peu.</li><li>Choisis toute la période, puis crée le fichier CSV.</li><li>Partage-le vers La Cote.</li></ol>
     <button class="btn wide" data-act="tr-export">Ouvrir Trade Republic</button><button class="btn wide soft" data-act="pick">J'ai déjà le fichier</button>
-    <p class="note" style="padding-top:14px">${last ? `Dernier import le ${day(last, { day: 'numeric', month: 'long' })}. ` : ''}Trade Republic ne permet pas de lien automatique : refais l'import après un achat ou une vente. Rien n'est compté deux fois. Ton IBAN et tes paiements par carte ne sont pas gardés.</p>`);
+    <p class="note" style="padding-top:14px">${last ? `Dernier import le ${day(last, { day: 'numeric', month: 'long' })}. ` : ''}${listening() ? 'Tes nouveaux achats et ventes sont lus dans les notifications. Refais un import de temps en temps pour corriger les oublis.' : "Trade Republic ne permet pas de lien automatique : refais l'import après un achat ou une vente."} Rien n'est compté deux fois. Ton IBAN et tes paiements par carte ne sont pas gardés.</p>`);
 }
 window.onFile = text => {
   const l = Core.tradeRepublic(text);
   if (!l) return toast("Ce fichier n'est pas l'export CSV de Trade Republic");
   const known = new Set(tx.map(t => t.id)), fresh = l.filter(t => !known.has(t.id));
   if (!fresh.length) return toast(l.length ? 'Ton portefeuille est déjà à jour' : 'Aucun achat trouvé dans ce fichier');
-  pending = fresh;
+  pending = fresh; pending.file = l;
   const n = fresh.filter(t => t.k === 't').length, v = fresh.filter(t => t.k === 'v').length;
   showSheet({ kind: 'confirm' }, 'Vérifier avant d\'importer', `<p class="trend"><b>${n}</b> achats et ventes, <b>${v}</b> versement${v > 1 ? 's' : ''} de dividendes, sur <b>${new Set(fresh.map(t => t.i)).size}</b> valeurs.</p>`
     + fresh.filter(t => t.k === 't').sort((a, b) => a.d < b.d ? 1 : -1).slice(0, 6).map(t => `<div class="row plain"><span><span class="n">${esc(t.n)}</span><small>${t.q > 0 ? 'Achat' : 'Vente'} du ${esc(day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' }))}</small></span><span class="v">${nf(Math.abs(t.cash), 2)} €</span></div>`).join('')
@@ -182,12 +234,12 @@ window.onFile = text => {
 };
 // "Ma position" dans la fiche d'une valeur
 function renderPosition() {
-  const s = sheet.s, p = wallet().held.find(p => p.key === s), notes = tx.filter(t => t.src === 'me' && keyOf(t) === s);
+  const s = sheet.s, p = wallet().held.find(p => p.key === s), notes = tx.filter(t => t.src !== 'tr' && keyOf(t) === s);
   $('d-pos').innerHTML = (p ? `<h3>Ma position</h3><dl class="facts"><div><dt>Quantité</dt><dd>${parts(p.q)}</dd></div><div><dt>Prix d'achat moyen</dt><dd>${p.cost > 0 ? euro(p.cost / p.q) : 'Inconnu'}</dd></div>
       <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div></dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
       <input class="field" id="tx-d" type="date" aria-label="Date" value="${new Date().toLocaleDateString('sv')}" max="${new Date().toLocaleDateString('sv')}"><input class="field" id="tx-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts"><input class="field" id="tx-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros"><button class="btn">Enregistrer</button></form>
-      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}</small></span><button class="link" data-act="del-tx" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
+      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}</small></span><button class="link" data-act="del-tx" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
 }
 
 /* ---------- Articles ---------- */
@@ -337,7 +389,7 @@ async function refresh(manual) {
     await Promise.allSettled(jobs);
   } finally { busy = false; $('refresh').classList.remove('busy'); }
   if (walletSymbols().some(s => !Q[s])) await fetchQuotes(walletSymbols());
-  share(); render();
+  takeTrades(); share(); render();
   if (alerts.length && N) N.checkAlerts();
   if (manual && offline) toast('Connexion impossible. Les derniers cours connus restent affichés.');
 }
@@ -537,6 +589,7 @@ function openSettings() {
     <h3>Fils d'articles</h3>${sources().map(s => `<label class="opt"><span>${esc(s[1])}</span>${conf.feeds.some(f => f.id === s[0]) ? `<button class="link" data-act="del-feed" data-id="${esc(s[0])}">Supprimer</button>` : ''}<input type="checkbox" data-src="${esc(s[0])}"${conf.off.includes(s[0]) ? '' : ' checked'}></label>`).join('')}
     <h3>Ajouter un fil RSS</h3><form class="add" id="feed-form"><input class="field" id="feed-url" inputmode="url" autocomplete="off" placeholder="https://…" aria-label="Adresse du fil RSS"><button class="btn">Ajouter</button></form>
     <h3>Rappels</h3><label class="opt"><span>Me prévenir la veille des résultats<small class="meta">Pour les actions suivies et celles du portefeuille</small></span><input type="checkbox" id="remind"${conf.remind ? ' checked' : ''}></label>
+    ${N ? `<h3>Achats automatiques</h3><button class="row plain" data-act="listen"><span><span class="n">Lire les notifications de Trade Republic</span><small>${listening() ? 'Activé' : 'Désactivé'}</small></span></button>` : ''}
     <h3>Widgets</h3><div class="chips wrap">${[['index', 'Indice du jour'], ['list', 'Mes valeurs'], ['wallet', 'Mon portefeuille']].map(w => `<button class="chip" data-act="widget" data-k="${w[0]}">${w[1]}</button>`).join('')}</div>
     <p class="note">Le widget du portefeuille affiche tes montants sur l'écran d'accueil. L'œil de l'onglet Portefeuille les masque aussi là.</p>
     ${tx.length ? '<h3>Portefeuille</h3><div class="opt"><span>Effacer toutes les opérations</span><button class="link" data-act="wipe-ask">Effacer</button></div>' : ''}
@@ -575,12 +628,17 @@ const ACT = {
   pick: () => { if (N) return N.pickFile(); const i = document.createElement('input'); i.type = 'file'; i.onchange = () => i.files[0]?.text().then(onFile); i.click(); },
   'import-ok': (d, b) => {
     if (!pending) return;
-    b.disabled = true; tx = tx.concat(pending); pending = null; save('tx', tx); save('txTime', Date.now());
-    goBack(); go('wallet'); toast('Import terminé, recherche des cours…'); loadWallet(); if (N && conf.remind) N.askNotif();
+    b.disabled = true; const file = pending.file, end = Math.max(...file.map(t => Date.parse(t.d)));
+    tx = Core.reconcile(tx, file, keyOf).concat(pending); pending = null;
+    todo.filter(x => x.t <= end).forEach(x => dropTrade(x.id)); save('tx', tx); save('txTime', Date.now());
+    goBack(); go('wallet'); toast('Import terminé, recherche des cours…'); loadWallet().then(() => { tx = Core.reconcile(tx, file, keyOf); save('tx', tx); takeTrades(); share(); if (!sheet) render(); }); if (N && conf.remind) N.askNotif();
   },
+  listen: openListen, allow: () => N && N.allowListening(), 'app-info': () => N && N.appInfo(), complete: d => openComplete(d.id),
+  value: d => { sheet.v = sheet.list.find(v => v.s === d.s); drawValues(); },
+  ignore: d => { dropTrade(d.id); takeTrades(); goBack(); render(); },
   'del-tx': d => { tx = tx.filter(t => t.id !== d.id); save('tx', tx); share(); renderPosition(); },
   'wipe-ask': (d, b) => { b.dataset.act = 'wipe'; b.textContent = 'Confirmer : tout effacer'; },
-  wipe: () => { tx = []; save('tx', tx); save('txTime', 0); share(); toast('Portefeuille effacé'); openSettings(); },
+  wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; save('tx', tx); save('txTime', 0); share(); toast('Portefeuille effacé'); openSettings(); },
   widget: d => N ? N.addWidget(d.k) : toast('Disponible sur le téléphone'),
   'all-banks': (d, b) => { $('v-banks').querySelectorAll('.row[hidden]').forEach(r => r.hidden = false); b.remove(); },
   buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
@@ -642,6 +700,24 @@ document.addEventListener('submit', async e => {
     tx.push({ id: 'me' + Date.now(), d: d + 'T12:00:00Z', i: '', s: sheet.s, n: sheet.n, a: '', src: 'me', k: 't', q: dir * n, cash: -dir * n * p });
     save('tx', tx); sheet.noting = true; renderPosition(); toast(dir > 0 ? 'Achat enregistré' : 'Vente enregistrée'); loadWallet().then(() => { if (sheet?.kind === 'stock') renderPosition(); });
   }
+  if (e.target.id === 'tn-find') {
+    const v = $('tn-n').value.trim(); if (!v) return;
+    try {
+      const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=10&newsCount=0&q=' + encodeURIComponent(v))).quotes || []).filter(q => q.symbol && /EQUITY|ETF|MUTUALFUND|CRYPTOCURRENCY/.test(q.quoteType));
+      if (sheet?.kind !== 'complete') return;
+      if (!l.length) return toast('Aucune valeur trouvée');
+      sheet.list = l.map(q => ({ s: q.symbol, n: (q.longname || q.shortname || q.symbol) + ' (' + q.symbol + ')', name: q.longname || q.shortname || q.symbol })); sheet.v = null; drawValues();
+    } catch { toast('Recherche impossible pour le moment'); }
+  }
+  if (e.target.id === 'tn-form') {
+    const { x, v } = sheet, n = Core.number($('tn-q').value), p = Core.number($('tn-p').value), total = Core.number($('tn-t').value), dir = +$('tn-k').value;
+    if (!v) return toast('Choisis la valeur concernée');
+    if (!n || !(p || total)) return toast('Remplis le nombre de parts et le prix');
+    if (dir < 0 && n > (wallet().held.find(h => h.key === v.s)?.q || 0) + 1e-6) return toast('Tu ne peux pas vendre plus que ce que tu as');
+    const val = { s: v.s, n: v.name || v.n };
+    if (titleKey(x)) { alias[titleKey(x)] = val; save('alias', alias); }
+    addTrade(x.id, x.t, val, dir, n, p ? n * p : total); takeTrades(); goBack(); render(); toast('Portefeuille mis à jour'); loadWallet();
+  }
   if (e.target.id === 'feed-form') {
     let u = $('feed-url').value.trim();
     if (!/^https:\/\/\S+\.\S+/.test(u)) return toast("L'adresse doit commencer par https://");
@@ -662,7 +738,7 @@ window.onFired = () => { if (sheet?.kind === 'stock') renderAlerts(); else if (!
 /* ---------- Mise à jour automatique ---------- */
 const tick = async () => { if (document.hidden) return; await refresh(); if (sheet?.kind === 'stock' && sheet.range === '1d' && $('d-chart').querySelector('.tip')?.hidden !== false) loadRange('1d', true); };
 setInterval(tick, 6e4);
-document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - quoteTime > 3e4) tick(); if (!document.hidden) checkUpdate(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - quoteTime > 3e4) tick(); if (!document.hidden) { checkUpdate(); takeTrades(); if (sheet?.kind === 'listen') openListen(); else if (!sheet && tab === 'wallet') render(); } });
 addEventListener('resize', () => { if (sheet?.q && $('d-chart')) drawChart(sheet.q, sheet.range); });
 go('markets'); refresh(); checkUpdate();
 if (N) N.ready();

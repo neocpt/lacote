@@ -147,7 +147,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun load(key: String): String? = Data.text(this@MainActivity, key)
 
         @JavascriptInterface fun save(key: String, value: String) {
-            if (key == "fired" || key == "told" || key == "remindDay") return
+            if (key == "fired" || key == "told" || key == "remindDay" || key == "trn" || key == "trnSeen") return
             Data.prefs(this@MainActivity, key).edit().putString(key, value).apply()
             if (key == "alerts" || key == "track") AlertJob.schedule(this@MainActivity)
             // L'interface enregistre "track" en dernier : les widgets ont alors tout ce qu'il faut
@@ -190,6 +190,25 @@ class MainActivity : Activity() {
             val direct = Intent(Intent.ACTION_VIEW, Uri.parse("traderepublic://instruments/" + Uri.encode(isin))).setPackage(app)
             val tries = listOfNotNull(if (isin.isEmpty()) null else direct, packageManager.getLaunchIntentForPackage(app), Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$app")))
             tries.any { try { startActivity(it); true } catch (e: Exception) { false } }
+        }
+
+        @JavascriptInterface fun listening() = TradeListener.allowed(this@MainActivity)
+
+        @JavascriptInterface fun dropTrade(id: String) = TradeListener.drop(this@MainActivity, id)
+
+        /** Ouvre la page d'Android où l'utilisateur donne ou retire l'accès aux notifications. */
+        @JavascriptInterface fun allowListening() = runOnUiThread {
+            val me = android.content.ComponentName(this@MainActivity, TradeListener::class.java).flattenToString()
+            listOfNotNull(
+                if (Build.VERSION.SDK_INT >= 30) Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_DETAIL_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_NOTIFICATION_LISTENER_COMPONENT_NAME, me) else null,
+                Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+            ).any { try { startActivity(it); true } catch (e: Exception) { false } }
+        }
+
+        /** Fiche de La Cote dans les réglages, pour lever le blocage des applis installées hors Play Store. */
+        @JavascriptInterface fun appInfo() = runOnUiThread {
+            try { startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))) } catch (e: Exception) { }
         }
 
         @JavascriptInterface fun version() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"

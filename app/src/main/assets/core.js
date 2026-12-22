@@ -91,6 +91,56 @@ const Core = {
     }
     return out;
   },
+  // Nombre écrit à la française ou à l'anglaise ; sure = false si "1,234" peut vouloir dire deux choses
+  amount(s) {
+    let x = s.replace(/[\s\u00a0\u202f']/g, '');
+    const sure = !/^[1-9]\d{0,2}[.,]\d{3}$/.test(x), c = x.lastIndexOf(','), p = x.lastIndexOf('.');
+    if (c >= 0 && p >= 0) x = c > p ? x.replace(/\./g, '').replace(',', '.') : x.replace(/,/g, '');
+    else if ((x.match(/[.,]/g) || []).length > 1) x = x.replace(/[.,]/g, '');
+    else x = x.replace(',', '.');
+    return { v: parseFloat(x), sure };
+  },
+  // Notification Trade Republic -> ce qu'on y comprend, ou null si ce n'est pas un ordre exécuté
+  tradeNotif(title, text) {
+    const all = (title + ' \n ' + text).replace(/[\u00a0\u202f]/g, ' '), f = Core.fold(all);
+    if (/annul|cancel|refus|reject|expir|echou|fail|storn|abgelehnt|\bpas\b|\bnot\b|\bnicht\b|\bsera\b|seront|will be|\bwird\b|bientot|upcoming|demain|tomorrow|morgen/.test(f)) return null;
+    const sell = /\bvente|vendu|\bsell|\bsold|\bsale\b|verkauf/.test(f), buy = /achat|achet|\bbuy|bought|purchase|(^|[^r])kauf|gekauft|plan d|savings plan|sparplan|saveback|round.?up|arrondi/.test(f);
+    const done = /execut|ausgef|achete|vendu|bought|\bsold|gekauft|verkauft|filled/.test(f), dir = sell === buy ? 0 : buy ? 1 : -1;
+    const NUM = '(\\d{1,3}(?: \\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*)', at = (...l) => { for (const r of l) { const m = f.match(new RegExp(r)); if (m) return Core.amount(m[1]); } return null; };
+    const E = NUM + ' ?(?:€|eur\\b)', E2 = '(?:€|eur) ?' + NUM, any = p => [p + E, p + E2];
+    const q = at(NUM + ' ?(?:x\\b|×|parts?\\b|actions?\\b|titres?\\b|shares?\\b|stuck\\b|aktien?\\b|anteile?\\b|units?\\b|unites?\\b)', '\\bx ?' + NUM);
+    const price = at(...any('(?:\\ba|au (?:prix|cours) (?:moyen )?de|\\bat|\\bzu|zum (?:preis|kurs) von|@|\\bprix[^\\d€]{0,20}|\\bprice[^\\d€]{0,20}|\\bkurs[^\\d€]{0,20}) ?'), ...any('').map(r => r + ' ?(?:par|per|pro|/) ?(?:part|action|titre|share|stuck|aktie|unit)'));
+    const total = at(...any('(?:\\bpour|\\bfor|\\bfur|montant[^\\d€]{0,15}|total[^\\d€]{0,15}|amount[^\\d€]{0,15}) ?')) || (price ? null : at(...any('')));
+    if (!done && !(dir && q)) return null;
+    const isin = (all.match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/) || [''])[0], ok = x => !x || x.sure && x.v > 0;
+    const agree = !(q && price && total) || Math.abs(q.v * price.v / total.v - 1) < .05;
+    return { dir, q: q?.v || 0, price: price?.v || 0, total: total?.v || 0, isin, sure: !!(done && dir && q && (price || total) && ok(q) && ok(price) && ok(total) && agree) };
+  },
+  // Valeurs connues citées dans un texte ; un nom contenu dans un autre nom cité ne compte pas
+  named(text, list) {
+    const t = ' ' + Core.fold(text).replace(/[^a-z0-9&]+/g, ' ') + ' ', hit = new Map();
+    const flat = s => Core.fold(s).replace(/[^a-z0-9&]+/g, ' ').trim();
+    for (const w of list) {
+      // Nom complet d'abord ; le mot-clé seul ("LVMH") ne suffit pas pour les fonds ("MSCI")
+      const k = [flat(w.n.replace(/\(.*/, '')), flat(Core.keyword(w.n))].find((k, i) => k.length > 2 && !(i && /^(msci|ishares|amundi|vanguard|xtrackers|spdr|invesco|s&p|stoxx|ftse|core)$/.test(k)) && t.includes(' ' + k + ' '));
+      if (k) hit.set(w.s, { ...w, k });
+    }
+    const l = [...hit.values()];
+    return l.filter(a => !l.some(b => b.k !== a.k && (' ' + b.k + ' ').includes(' ' + a.k + ' ')));
+  },
+  // Après un import : le fichier fait foi, on retire ce qui avait été lu dans les notifications
+  reconcile(tx, file, keyOf) {
+    const real = file.filter(t => t.k === 't'), ms = t => Date.parse(t.d);
+    if (!real.length) return tx;
+    const min = Math.min(...file.map(ms)), max = Math.max(...file.map(ms)), used = new Set();
+    return tx.filter(t => {
+      if (t.src !== 'tn') return true;
+      if (ms(t) >= min && ms(t) <= max) return false;
+      const m = real.find(r => !used.has(r) && keyOf(r) === keyOf(t) && r.q * t.q > 0 && Math.abs(r.q / t.q - 1) < .02 && Math.abs(ms(r) - ms(t)) < 4 * 864e5);
+      if (m) used.add(m);
+      return !m;
+    });
+  },
   // Opérations -> positions, au prix de revient moyen, frais compris
   positions(list, keyOf) {
     const m = {}, carry = {};

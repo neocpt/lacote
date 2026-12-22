@@ -24,6 +24,14 @@ class EssaiActivity : Activity() {
                 Data.put(this, "track", """{"syms":["^FCHI","AIR.PA","MC.PA","NVDA","CW8.PA","EURUSD=X"],"hero":{"s":"^FCHI","n":"CAC 40"},"remind":[{"s":"AIR.PA","n":"Airbus"}]}""")
                 Data.put(this, "alerts", """[{"id":"a","s":"NVDA","n":"Nvidia","c":"USD","p":0.5,"op":"%"},{"id":"b","s":"AIR.PA","n":"Airbus","c":"EUR","p":90,"op":"%"},{"id":"c","s":"AIR.PA","n":"Airbus","c":"EUR","p":1,"op":">"}]""")
                 listOf("fired", "told", "remindDay", "quotes").forEach { Data.prefs(this, it).edit().remove(it).commit() }
+                listOf("trn", "trnSeen", "tx", "alias").forEach { Data.prefs(this, it).edit().remove(it).commit() }
+                val now = System.currentTimeMillis()
+                val kept = listOf(
+                    TradeListener.keep(this, "k", now, "Airbus", "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"),
+                    TradeListener.keep(this, "k", now + 1000, "Airbus", "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"),
+                    TradeListener.keep(this, "k2", now, "Plan d'épargne exécuté", "50 € investis dans Amundi MSCI World"),
+                    TradeListener.keep(this, "k3", now, "Paiement par carte", "Achat de 3,20 € au café"))
+                out.append("kept=$kept allowed=${TradeListener.allowed(this)}\n")
                 Data.refresh(this, Data.tracked(this))
                 AlertJob.run(this)
                 out.append("fired=${Data.text(this, "fired")}\nremindDay=${Data.text(this, "remindDay")}\n")
