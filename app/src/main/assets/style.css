@@ -20,7 +20,7 @@ h1,h2,h3{margin:0;font-family:var(--num);line-height:1.15}
 .ic.on{color:var(--accent)}.ic.on svg{fill:currentColor}
 .busy svg{animation:turn 1s linear infinite}
 @keyframes turn{to{transform:rotate(360deg)}}
-#nav{position:fixed;inset:auto 0 0;z-index:6;display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+#nav{position:fixed;inset:auto 0 0;z-index:6;display:grid;grid-template-columns:repeat(5,1fr);background:var(--panel);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 #nav button{display:grid;justify-items:center;gap:2px;padding:9px 2px 10px;font-size:12px;color:var(--mute)}
 #nav svg{width:23px;height:23px}
 #nav [aria-current]{color:var(--accent);font-weight:600}
@@ -98,3 +98,13 @@ form.add .field{margin:0;flex:1;min-width:0;width:auto}
 .chart svg{height:240px}
 .tip b{font:inherit}
 .trend{margin:0;padding:12px 16px 0}.facts .full{grid-column:1/-1}.facts .meta{font:13px Roboto,system-ui,sans-serif}
+.total{background:var(--panel);border-block:1px solid var(--line);padding:14px 4px 16px 16px;display:flex}.total>div{flex:1}.total .chg{font-size:18px}
+.lines{margin:4px 0 0;padding:0}.lines div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.lines dt{color:var(--mute);font-size:14px;min-width:104px}.lines dd{margin:0;font:600 17px var(--num);font-variant-numeric:tabular-nums}
+.pos{position:relative}.pos .share{position:absolute;left:16px;right:16px;bottom:0;height:3px;border-radius:2px;background:none}.share i{display:block;height:3px;border-radius:2px;background:var(--accent)}
+.two{display:flex;gap:8px;padding:12px 16px 0;flex-wrap:wrap}.two .btn{flex:1;white-space:nowrap}.btn.soft{background:var(--soft);color:var(--ink)}
+ol.steps{margin:0;padding:4px 16px 8px 36px}ol.steps li{padding:4px 0}
+details{margin:0 0 8px}summary{padding:12px 16px;color:var(--accent);min-height:44px}
+form.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px}form.grid .field{margin:0;width:100%;min-width:0}form.grid .btn{grid-column:1/-1}form.grid label{font-size:13px;color:var(--mute)}
+form.add select.field{flex:0 0 46%;padding:0 8px}
+form.add{flex-wrap:wrap}form.add .btn{flex:1 0 auto}
+.btn{text-align:center}

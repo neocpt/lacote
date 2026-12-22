@@ -56,6 +56,64 @@ const Core = {
     const k = m[1].toLowerCase(), n = (m[2] || '').replace('.', ',');
     return k === 'buy' ? { dir: 1, text: 'Vient d\'acheter' } : k === 'add' ? { dir: 1, text: `A acheté ${n} % de plus` } : k === 'sell' ? { dir: -1, text: 'A vendu' } : { dir: -1, text: `A réduit de ${n} %` };
   },
+  // Fichier CSV -> lignes { colonne: valeur }
+  csv(text) {
+    text = text.replace(/^\uFEFF/, '');
+    const first = text.slice(0, text.search(/\r|\n|$/)), sep = first.split(';').length > first.split(',').length ? ';' : ',';
+    const rows = []; let row = [], cell = '', quoted = false;
+    for (let i = 0; i < text.length; i++) {
+      const c = text[i];
+      if (quoted) { if (c !== '"') cell += c; else if (text[i + 1] === '"') { cell += '"'; i++; } else quoted = false; }
+      else if (c === '"') quoted = true;
+      else if (c === sep) { row.push(cell); cell = ''; }
+      else if (c === '\n' || c === '\r') { if (c === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += c;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    const head = (rows.shift() || []).map(h => h.trim().toLowerCase());
+    return rows.filter(r => r.some(x => x)).map(r => Object.fromEntries(head.map((h, i) => [h, (r[i] || '').trim()])));
+  },
+  // Export officiel de Trade Republic -> opérations. Seules les colonnes utiles sont gardées (jamais l'IBAN ni les paiements).
+  // k : t = achat ou vente, c = opération sur titres (split, transfert), v = dividende. cash : argent reçu (+) ou payé (-), en euros.
+  tradeRepublic(text) {
+    const rows = Core.csv(text);
+    if (!rows.length || !['category', 'type', 'symbol', 'shares', 'amount'].every(k => k in rows[0])) return null;
+    const num = x => { const v = parseFloat(x); return isFinite(v) ? v : 0; }, out = [];
+    for (const r of rows) {
+      if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(r.symbol)) continue;
+      const cat = r.category.toUpperCase(), type = r.type.toUpperCase(), n = num(r.shares), money = num(r.amount) + num(r.fee) + num(r.tax);
+      const o = { id: r.transaction_id || [r.datetime || r.date, r.symbol, type, r.shares, r.amount].join('|'), d: r.datetime || r.date, i: r.symbol, n: r.name || r.symbol, a: r.asset_class || '', src: 'tr' };
+      if (/DIVIDEND|DISTRIBUTION/.test(type) && num(r.amount)) out.push({ ...o, k: 'v', q: 0, cash: money });
+      else if (cat === 'TRADING' && n) {
+        const q = type === 'SELL' ? -Math.abs(n) : type === 'BUY' ? Math.abs(n) : n;
+        out.push({ ...o, k: 't', q, cash: num(r.amount) ? money : -q * num(r.price) + num(r.fee) + num(r.tax) });
+      } else if (/^(DELIVERY|CORPORATE_ACTION)$/.test(cat) && n && !/TAX/.test(type)) out.push({ ...o, k: 'c', q: n, cash: 0 });
+    }
+    return out;
+  },
+  // Opérations -> positions, au prix de revient moyen, frais compris
+  positions(list, keyOf) {
+    const m = {}, carry = {};
+    const order = [...list].sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.q - b.q);
+    for (const t of order) {
+      const key = keyOf(t), p = m[key] ||= { key, n: t.n, i: t.i || '', a: t.a || '', q: 0, cost: 0, real: 0, div: 0, src: new Set() }, day = t.d.slice(0, 10);
+      p.n = t.n; p.src.add(t.src);
+      if (t.k === 'v') { p.div += t.cash; continue; }
+      if (t.q > 0) {
+        p.q += t.q;
+        // Un titre remplacé par un autre (split, fusion) garde son prix d'achat
+        if (t.k === 't') p.cost -= t.cash; else { p.cost += carry[day] || 0; carry[day] = 0; }
+      } else if (p.q > 0) {
+        const out = p.cost * Math.min(1, -t.q / p.q);
+        p.q += t.q; p.cost -= out;
+        if (t.k === 't') p.real += t.cash - out; else carry[day] = (carry[day] || 0) + out;
+      }
+      if (p.q < 1e-6) { p.q = 0; p.cost = 0; }
+    }
+    return Object.values(m);
+  },
+  // Devise de cotation -> { fx: symbole du taux, k: diviseur }
+  fx(c) { return c === 'EUR' ? { fx: '', k: 1 } : c === 'GBp' ? { fx: 'EURGBP=X', k: 100 } : { fx: 'EUR' + c + '=X', k: 1 }; },
   // Part des analystes qui conseillent d'acheter, aujourd'hui et il y a 3 mois
   trend(list) {
     const at = p => { const t = (list || []).find(x => x.period === p); if (!t) return null; const b = (t.strongBuy || 0) + (t.buy || 0), n = b + (t.hold || 0) + (t.sell || 0) + (t.strongSell || 0); return n ? Math.round(b / n * 100) : null; };

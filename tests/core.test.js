@@ -46,3 +46,24 @@ test('articles qui parlent vraiment des analystes', () => {
   for (const t of ['Citi relève son objectif de cours sur Airbus', "Avis d'analystes : Airbus", 'Airbus chute après une dégradation de Berenberg', 'Barclays maintient sa recommandation de surpondérer']) eq(C.aboutAnalysts(t), true);
   for (const t of ['Airbus entre dans le vif du sujet pour atteindre son objectif de livraisons', 'Airbus et Safran sous pression après une recommandation de sécurité', 'Airbus et la capacité des citoyens']) eq(C.aboutAnalysts(t), false);
 });
+const HEAD = 'datetime,date,account_type,category,type,asset_class,name,symbol,shares,price,amount,fee,tax,currency,original_amount,original_currency,fx_rate,description,transaction_id,counterparty_name,counterparty_iban,payment_reference,mcc_code\n';
+const line = (d, cat, type, name, isin, sh, pr, am, fee, tax, id) => `${d}T10:00:00Z,${d},DEFAULT,${cat},${type},STOCK,"${name}",${isin},${sh},${pr},${am},${fee},${tax},EUR,,,,"texte, avec ""guillemets""",${id},,FR7612345,,\n`;
+const AIR = 'NL0000235190', MC = 'FR0000121014';
+test('import Trade Republic', () => {
+  const l = C.tradeRepublic(HEAD + line('2026-01-05', 'TRADING', 'BUY', 'Airbus', AIR, '10', '200', '-2000', '-1', '-6', 'a') + line('2026-02-05', 'TRADING', 'SELL', 'Airbus', AIR, '-4', '250', '1000', '-1', '', 'b')
+    + line('2026-03-05', 'CASH', 'DIVIDEND', 'Airbus', AIR, '6', '', '12', '', '-3', 'c') + line('2026-03-06', 'CASH', 'CARD_TRANSACTION', 'Café', '', '', '', '-3', '', '', 'd') + line('2026-03-07', 'TRADING', 'BUY', 'LVMH, Paris', MC, '0.5', '400', '-200', '', '', 'e'));
+  eq(l.length, 4); eq(JSON.stringify(l).includes('FR7612345'), false);
+  const p = C.positions(l, t => t.i), a = p.find(x => x.key === AIR), m = p.find(x => x.key === MC);
+  eq(a.q, 6); eq(Math.round(a.cost * 100) / 100, 1204.2); eq(Math.round(a.real * 100) / 100, 196.2); eq(a.div, 9);
+  eq(m.n, 'LVMH, Paris'); eq(m.q, 0.5); eq(m.cost, 200);
+  eq(C.tradeRepublic('a,b\n1,2'), null); eq(C.tradeRepublic(''), null);
+});
+test('split et vente totale', () => {
+  const l = C.tradeRepublic(HEAD + line('2026-01-05', 'TRADING', 'BUY', 'X', AIR, '2', '100', '-200', '', '', 'a') + line('2026-02-05', 'CORPORATE_ACTION', 'SPLIT', 'X', MC, '20', '', '', '', '', 'c') + line('2026-02-05', 'CORPORATE_ACTION', 'SPLIT', 'X', AIR, '-2', '', '', '', '', 'b'));
+  const p = C.positions(l, t => t.i); eq(p.find(x => x.key === AIR).q, 0); eq(p.find(x => x.key === MC).q, 20); eq(p.find(x => x.key === MC).cost, 200);
+  const s = C.positions([{ d: '1', i: 'A', n: 'A', k: 't', q: 3, cash: -30 }, { d: '2', i: 'A', n: 'A', k: 't', q: -3, cash: 45 }], t => t.i)[0];
+  eq(s.q, 0); eq(s.cost, 0); eq(s.real, 15);
+});
+test('fichier avec points-virgules et devises', () => {
+  eq(C.csv('a;b\r\n1;"x;y"\r\n')[0].b, 'x;y'); eq(C.fx('GBp').k, 100); eq(C.fx('EUR').fx, ''); eq(C.fx('USD').fx, 'EURUSD=X');
+});

@@ -31,6 +31,8 @@ android {
             release { signingConfig signingConfigs.perso }
         }
     }
+    // Version d'essai installée à côté de la vraie, avec ses propres données
+    buildTypes { debug { applicationIdSuffix '.essai' } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17

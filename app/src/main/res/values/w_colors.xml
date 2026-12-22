@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="w_bg">#FFFFFF</color>
+    <color name="w_ink">#13202C</color>
+    <color name="w_mute">#566572</color>
+    <color name="w_line">#DBE1E7</color>
+    <color name="w_up">#0A7653</color>
+    <color name="w_down">#C2302A</color>
+</resources>

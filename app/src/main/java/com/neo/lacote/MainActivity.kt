@@ -53,7 +53,7 @@ class MainActivity : Activity() {
         }
         updater = Updater(this) { js("onUpdate(${JSONObject.quote(it)})") }
         setContentView(web)
-        takeSymbol(intent)
+        if (state == null) takeSymbol(intent)
         web.loadUrl("https://$HOST/index.html")
         AlertJob.schedule(this)
     }
@@ -64,15 +64,47 @@ class MainActivity : Activity() {
         openPending()
     }
 
-    private fun takeSymbol(i: Intent?) { if (i?.hasExtra("symbol") == true) pendingSymbol = i }
+    private fun takeSymbol(i: Intent?) { if (i != null && (i.hasExtra("symbol") || i.hasExtra("tab") || i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_VIEW)) pendingSymbol = i }
 
     private fun openPending() {
         val i = pendingSymbol ?: return
         if (!ready) return
         pendingSymbol = null
+        if (i.action == Intent.ACTION_SEND || i.action == Intent.ACTION_VIEW) {
+            @Suppress("DEPRECATION")
+            val uri = i.data ?: i.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
+            if (uri != null) readFile(uri) else i.getStringExtra(Intent.EXTRA_TEXT)?.let { js("onFile(${JSONObject.quote(it)})") }
+            return
+        }
+        i.getStringExtra("tab")?.let { js("openTab(${JSONObject.quote(it)})"); return }
         val s = JSONObject.quote(i.getStringExtra("symbol"))
         val n = JSONObject.quote(i.getStringExtra("name") ?: "")
         web.evaluateJavascript("openSymbol($s,$n)", null)
+    }
+
+    /** Lit un fichier choisi ou partagé et le passe à l'interface, qui vérifie son contenu. */
+    private fun readFile(uri: Uri) = pool.execute {
+        try {
+            require(uri.scheme == "content")
+            val bytes = contentResolver.openInputStream(uri)!!.use { it.readNBytesMax(20_000_000) }
+            js("onFile(${JSONObject.quote(String(bytes, Charsets.UTF_8))})")
+        } catch (e: Exception) { js("toast('Fichier illisible')") }
+    }
+
+    private fun java.io.InputStream.readNBytesMax(max: Int): ByteArray {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16_384)
+        while (true) {
+            val n = read(buf)
+            if (n < 0) return out.toByteArray()
+            out.write(buf, 0, n)
+            require(out.size() <= max)
+        }
+    }
+
+    @Deprecated("Suffisant ici")
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        if (code == 7 && result == RESULT_OK) data?.data?.let { readFile(it) }
     }
 
     override fun onResume() { super.onResume(); web.onResume() }
@@ -112,12 +144,14 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun load(key: String): String? = AlertJob.prefs(this@MainActivity).getString(key, null)
+        @JavascriptInterface fun load(key: String): String? = Data.text(this@MainActivity, key)
 
         @JavascriptInterface fun save(key: String, value: String) {
-            if (key == "fired") return
-            AlertJob.prefs(this@MainActivity).edit().putString(key, value).apply()
-            if (key == "alerts") AlertJob.schedule(this@MainActivity)
+            if (key == "fired" || key == "told" || key == "remindDay") return
+            Data.prefs(this@MainActivity, key).edit().putString(key, value).apply()
+            if (key == "alerts" || key == "track") AlertJob.schedule(this@MainActivity)
+            // L'interface enregistre "track" en dernier : les widgets ont alors tout ce qu'il faut
+            if (key == "track") Widgets.redraw(this@MainActivity)
         }
 
         @JavascriptInterface fun checkAlerts() {
@@ -126,6 +160,27 @@ class MainActivity : Activity() {
 
         @JavascriptInterface fun askNotif() = runOnUiThread {
             if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+
+        @Suppress("DEPRECATION")
+        @JavascriptInterface fun pickFile() = runOnUiThread {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream"))
+            try { startActivityForResult(i, 7) } catch (e: Exception) { js("toast('Aucune appli de fichiers trouvée')") }
+        }
+
+        /** Relevés Trade Republic, d'où part l'export des transactions. */
+        @JavascriptInterface fun tradeRepublicExport() = runOnUiThread {
+            val app = "de.traderepublic.app"
+            listOfNotNull(Intent(Intent.ACTION_VIEW, Uri.parse("traderepublic://statements/general")).setPackage(app), packageManager.getLaunchIntentForPackage(app))
+                .any { try { startActivity(it); true } catch (e: Exception) { false } }
+        }
+
+        @JavascriptInterface fun addWidget(kind: String) = runOnUiThread {
+            val m = getSystemService(android.appwidget.AppWidgetManager::class.java)
+            val k = when (kind) { "index" -> IndexWidget::class.java; "list" -> ListWidget::class.java; else -> WalletWidget::class.java }
+            if (!m.isRequestPinAppWidgetSupported || !m.requestPinAppWidget(android.content.ComponentName(this@MainActivity, k), null, null))
+                js("toast('Appuie longtemps sur ton écran d\\'accueil, puis Widgets, La Cote')")
         }
 
         /** Ouvre Trade Republic ; l'achat se fait et se valide là-bas. Le code est aussi copié pour la recherche. */
