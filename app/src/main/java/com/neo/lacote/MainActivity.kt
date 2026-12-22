@@ -24,6 +24,7 @@ class MainActivity : Activity() {
     private lateinit var updater: Updater
     private var ready = false
     private var pendingSymbol: Intent? = null
+    private var backup: String? = null
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(state: Bundle?) {
@@ -105,6 +106,18 @@ class MainActivity : Activity() {
     @Deprecated("Suffisant ici")
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         if (code == 7 && result == RESULT_OK) data?.data?.let { readFile(it) }
+        if (code == 8 && result == RESULT_OK) data?.data?.let { writeBackup(it) }
+        if (code == 8) backup = null
+    }
+
+    private fun writeBackup(uri: Uri) {
+        val text = backup ?: return js("toast('Sauvegarde interrompue. Recommence.')")
+        pool.execute {
+            try {
+                contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) }
+                js("onSaved()")
+            } catch (e: Exception) { js("toast('Sauvegarde impossible à cet endroit')") }
+        }
     }
 
     override fun onResume() { super.onResume(); web.onResume() }
@@ -165,8 +178,16 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         @JavascriptInterface fun pickFile() = runOnUiThread {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
-                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/csv", "application/vnd.ms-excel", "application/octet-stream"))
+                .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/*", "application/csv", "application/json", "application/vnd.ms-excel", "application/octet-stream"))
             try { startActivityForResult(i, 7) } catch (e: Exception) { js("toast('Aucune appli de fichiers trouvée')") }
+        }
+
+        /** Sauvegarde : l'utilisateur choisit où ranger le fichier. */
+        @Suppress("DEPRECATION")
+        @JavascriptInterface fun saveFile(name: String, text: String) = runOnUiThread {
+            backup = text
+            val i = Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/json").putExtra(Intent.EXTRA_TITLE, name)
+            try { startActivityForResult(i, 8) } catch (e: Exception) { js("toast('Aucune appli de fichiers trouvée')") }
         }
 
         /** Relevés Trade Republic, d'où part l'export des transactions. */

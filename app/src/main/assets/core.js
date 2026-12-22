@@ -162,6 +162,69 @@ const Core = {
     }
     return Object.values(m);
   },
+  // Historique Yahoo -> { c, pts: [[jour, cours]], splits: [[jour, rapport]] }. +2 h : le change est daté de 23 h la veille en été.
+  history(r) {
+    const off = (r.meta?.gmtoffset || 0) + 7200, day = t => new Date((t + off) * 1e3).toISOString().slice(0, 10), raw = r.indicators?.quote?.[0]?.close || [], m = new Map();
+    (r.timestamp || []).forEach((t, i) => { if (raw[i] != null) m.set(day(t), raw[i]); });
+    return { c: r.meta?.currency || '', pts: [...m], splits: Object.values(r.events?.splits || {}).map(s => [day(s.date), s.numerator / s.denominator]) };
+  },
+  // Portefeuille jour par jour. H : historiques par symbole, etf : symbole de comparaison.
+  // v = valeur, cost = prix d'achat de ce qui est détenu, flow = argent mis (+) ou repris (-) ce jour-là, gain = gain total, dividendes et ventes compris
+  curve(tx, keyOf, H, etf) {
+    const dayOf = t => t.d.slice(0, 10), ops = tx.filter(t => { const h = H[keyOf(t)], f = h && Core.fx(h.c).fx; return h?.pts.length && (!f || H[f]?.pts.length); }), keys = [...new Set(ops.map(keyOf))];
+    if (!ops.length || !H[etf]?.pts.length) return [];
+    const first = ops.map(dayOf).sort()[0], byDay = {}, walk = {};
+    for (const t of ops) (byDay[dayOf(t)] ||= []).push(t);
+    const days = [...new Set([...Object.keys(byDay), ...[...keys, etf].flatMap(k => H[k].pts.map(p => p[0]))])].filter(d => d >= first).sort();
+    // Dernier cours connu ce jour-là (les jours sont lus dans l'ordre)
+    const at = (s, d) => { const p = H[s].pts; let i = walk[s] || 0; while (i + 1 < p.length && p[i + 1][0] <= d) i++; walk[s] = i; return p[i][1]; };
+    const eur = (s, d) => { const f = Core.fx(H[s].c); return at(s, d) / (f.fx ? at(f.fx, d) : 1) / f.k; };
+    const held = {}, ratios = [], gifts = {};
+    for (const d in byDay) held[d] = Core.positions(ops.filter(t => dayOf(t) <= d), keyOf).filter(p => p.q > 0);
+    // Les cours passés de Yahoo tiennent déjà compte des splits : les anciennes quantités doivent suivre. Le reste est un transfert de titres.
+    for (const d in byDay) for (const k of new Set(byDay[d].filter(t => t.k === 'c').map(keyOf))) {
+      const dq = byDay[d].filter(t => t.k === 'c' && keyOf(t) === k).reduce((x, t) => x + t.q, 0), now = held[d].find(p => p.key === k)?.q || 0, r = now / (now - dq);
+      if (H[k].splits.some(s => Math.abs(Date.parse(s[0]) - Date.parse(d)) < 10 * 864e5 && Math.abs(r / s[1] - 1) < .05)) ratios.push([k, d, r]);
+      else if (Math.abs(dq) > 1e-6) (gifts[d] ||= []).push([k, dq]);
+    }
+    const later = (k, d) => ratios.reduce((x, r) => r[0] === k && r[1] > d ? x * r[2] : x, 1);
+    let pos = [], net = 0, div = 0;
+    return days.map(d => {
+      let flow = 0;
+      if (byDay[d]) {
+        pos = held[d];
+        for (const t of byDay[d]) if (t.k === 'v') div += t.cash; else if (t.k === 't') flow -= t.cash;
+        for (const [k, q] of gifts[d] || []) flow += q * later(k, d) * eur(k, d);
+      }
+      net += flow;
+      const v = pos.reduce((x, p) => x + p.q * later(p.key, d) * eur(p.key, d), 0);
+      return { d, v, cost: pos.reduce((x, p) => x + p.cost, 0), flow, gain: v + div - net, etf: eur(etf, d) };
+    });
+  },
+  // Même argent, mêmes jours, mais tout dans l'ETF ; une vente y reprend la même part. Gains comptés depuis le jour numéro "from".
+  versus(rows, from) {
+    const base = from ? rows[from].gain : 0;
+    let u = from ? rows[from].v / rows[from].etf : 0, net = from ? rows[from].v : 0;
+    return rows.slice(from).map((r, i) => {
+      if (i || !from) {
+        if (r.flow > 0) { u += r.flow / r.etf; net += r.flow; }
+        else if (r.flow < 0) { const part = -r.flow / (r.v - r.flow); net -= u * part * r.etf; u *= 1 - part; }
+      }
+      return { d: r.d, me: r.gain - base, etf: u * r.etf - net };
+    });
+  },
+  // Fichier de sauvegarde -> données, ou null s'il est abîmé ou étranger
+  backup(text) {
+    let x; try { x = JSON.parse(text); } catch { return null; }
+    const d = x?.data, s = v => typeof v === 'string', n = v => typeof v === 'number' && isFinite(v), o = v => !!v && typeof v === 'object' && !Array.isArray(v);
+    if (x?.app !== 'La Cote' || !n(x.t) || !o(d)) return null;
+    const list = (k, ok) => Array.isArray(d[k]) && d[k].every(e => o(e) && ok(e)), web = u => s(u) && /^https?:\/\//.test(u);
+    const ok = list('watch', w => s(w.s) && s(w.n)) && list('alerts', a => s(a.id) && s(a.s) && s(a.n) && n(a.p) && ['>', '<', '%'].includes(a.op))
+      && list('saved', a => web(a.url) && s(a.title)) && list('tx', t => s(t.id) && s(t.d) && !isNaN(Date.parse(t.d)) && s(t.n) && (s(t.s) || s(t.i)) && ['t', 'c', 'v'].includes(t.k) && n(t.q) && n(t.cash))
+      && o(d.conf) && Array.isArray(d.conf.off) && Array.isArray(d.conf.feeds) && d.conf.feeds.every(f => o(f) && s(f.id) && s(f.n) && s(f.u) && f.u.startsWith('https://'))
+      && o(d.symOf) && Object.values(d.symOf).every(v => o(v) && s(v.s)) && o(d.alias) && Object.values(d.alias).every(v => o(v) && s(v.s) && s(v.n)) && n(d.txTime);
+    return ok ? { t: x.t, data: d } : null;
+  },
   // Devise de cotation -> { fx: symbole du taux, k: diviseur }
   fx(c) { return c === 'EUR' ? { fx: '', k: 1 } : c === 'GBp' ? { fx: 'EURGBP=X', k: 100 } : { fx: 'EUR' + c + '=X', k: 1 }; },
   // Part des analystes qui conseillent d'acheter, aujourd'hui et il y a 3 mois

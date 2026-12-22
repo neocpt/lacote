@@ -86,3 +86,42 @@ test('valeur citée et import qui remplace les notifications', () => {
 test('fichier avec points-virgules et devises', () => {
   eq(C.csv('a;b\r\n1;"x;y"\r\n')[0].b, 'x;y'); eq(C.fx('GBp').k, 100); eq(C.fx('EUR').fx, ''); eq(C.fx('USD').fx, 'EURUSD=X');
 });
+const near = (a, b, m) => eq(Math.abs(a - b) < 1e-6, true, `${m || ''} ${a} au lieu de ${b}`), H = (c, ...p) => ({ c, pts: p.map((x, i) => ['2026-01-0' + (i + 1), x]), splits: [] });
+const T = (d, s, q, cash, k = 't') => ({ id: d + s + q + k, d: `2026-01-0${d}T10:00:00Z`, s, n: s, i: '', src: 'tr', k, q, cash }), K = t => t.s;
+test('courbe : achat, vente, dividende et devise', () => {
+  const h = { A: H('EUR', 10, 12, 12, 15), U: H('USD', 20, 20, 22, 22), 'EURUSD=X': H('USD', 2, 2, 2, 1), W: H('EUR', 100, 100, 110, 110) };
+  const tx = [T(1, 'A', 10, -101), T(2, 'U', 4, -40), T(3, 'A', -5, 60), T(4, 'A', 0, 3, 'v'), T(2, 'inconnu', 1, -50)], r = C.curve(tx, K, h, 'W');
+  eq(r.length, 4); eq(r.map(x => x.v).join(), '100,160,104,163'); near(r[0].gain, -1); near(r[1].gain, 19);
+  near(r[3].cost, 90.5); near(r[3].gain, 163 + 3 - 81);
+  // Même gain que le total affiché en haut du portefeuille : latent + déjà revendu + dividendes
+  const p = C.positions(tx.filter(t => t.s !== 'inconnu'), K); near(r[3].gain, r[3].v - p.reduce((x, y) => x + y.cost, 0) + p.reduce((x, y) => x + y.real + y.div, 0));
+  eq(C.curve([], K, h, 'W').length, 0); eq(C.curve(tx, K, { A: h.A }, 'W').length, 0);
+});
+test("comparaison à l'ETF", () => {
+  const h = { A: H('EUR', 10, 10, 20, 20), W: H('EUR', 100, 110, 110, 121) };
+  let v = C.versus(C.curve([T(1, 'A', 10, -100), T(3, 'A', -5, 100)], K, h, 'W'), 0);
+  near(v[1].etf, 10); near(v[1].me, 0); near(v[2].me, 100); near(v[2].etf, 10); near(v[3].etf, 15.5);
+  v = C.versus(C.curve([T(1, 'A', 10, -100)], K, h, 'W'), 1); near(v[0].me, 0); near(v[0].etf, 0); near(v[2].me, 100); near(v[2].etf, 10);
+  // Tout vendu : le gain de l'ETF ne bouge plus
+  v = C.versus(C.curve([T(1, 'A', 10, -100), T(2, 'A', -10, 100)], K, h, 'W'), 0); near(v[1].etf, 10); near(v[3].etf, 10); near(v[3].me, 0);
+  // Portefeuille égal à l'ETF : aucun écart
+  v = C.versus(C.curve([T(1, 'W', 1, -100), T(3, 'W', 2, -220), T(4, 'W', -1, 121)], K, h, 'W'), 0); for (const x of v) near(x.me, x.etf);
+});
+test('courbe : split et transfert de titres', () => {
+  const h = { A: { ...H('EUR', 10, 10, 10, 11), splits: [['2026-01-03', 10]] }, W: H('EUR', 1, 1, 1, 1) };
+  // Le courtier passe le split un jour après Yahoo : aucun saut
+  let r = C.curve([T(1, 'A', 2, -200), T(4, 'A', -2, 0, 'c'), T(4, 'A', 20, 0, 'c')], K, h, 'W');
+  eq(r.map(x => x.v).join(), '200,200,200,220'); near(r[3].gain, 20); eq(r[3].flow, 0);
+  r = C.curve([T(1, 'A', 2, -20), T(2, 'A', 3, 0, 'c')], K, { A: H('EUR', 10, 10, 10, 11), W: h.W }, 'W');
+  eq(r.map(x => x.v).join(), '20,50,50,55'); near(r[2].gain, 0); near(r[3].gain, 5);
+});
+test('historique Yahoo daté au bon jour', () => {
+  const s = x => Date.parse(x) / 1e3, h = C.history({ meta: { currency: 'USD', gmtoffset: 0 }, timestamp: [s('2026-06-07T23:00:00Z'), s('2026-12-22T00:00:00Z'), s('2026-12-23T00:00:00Z')], indicators: { quote: [{ close: [1, 2, null] }] }, events: { splits: { a: { date: s('2026-12-22T14:30:00Z'), numerator: 10, denominator: 1 } } } });
+  eq(JSON.stringify(h), '{"c":"USD","pts":[["2026-06-08",1],["2026-12-22",2]],"splits":[["2026-12-22",10]]}');
+});
+test('sauvegarde relue, fichiers abîmés refusés', () => {
+  const data = { watch: [{ s: 'A', n: 'A' }], alerts: [], saved: [], tx: [T(1, 'A', 1, -1)], conf: { off: [], feeds: [] }, symOf: {}, alias: {}, txTime: 0 }, f = x => JSON.stringify({ app: 'La Cote', v: 1, t: 5, data: { ...data, ...x } });
+  eq(C.backup(f()).data.tx.length, 1);
+  for (const x of [{ tx: 3 }, { tx: [{}] }, { tx: [{ ...data.tx[0], q: null }] }, { watch: null }, { conf: {} }, { saved: [{ url: 'javascript:1', title: '' }] }, { conf: { off: [], feeds: [{ id: 'a', n: 'a', u: 'http://a' }] } }]) eq(C.backup(f(x)), null);
+  eq(C.backup('{}'), null); eq(C.backup('null'), null); eq(C.backup(f().slice(0, -5)), null); eq(C.backup(HEAD), null);
+});
