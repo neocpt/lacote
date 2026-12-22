@@ -1,0 +1,142 @@
+package com.neo.lacote
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.webkit.JavascriptInterface
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+/** Coquille Android : affiche l'interface (assets/) et lui prête le réseau, le stockage et les notifications. */
+class MainActivity : Activity() {
+    private lateinit var web: WebView
+    private val pool = Executors.newFixedThreadPool(6)
+    private lateinit var updater: Updater
+    private var ready = false
+    private var pendingSymbol: Intent? = null
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        web = WebView(this)
+        web.setBackgroundColor(getColor(R.color.bg))
+        web.settings.javaScriptEnabled = true
+        web.settings.allowFileAccess = false
+        web.settings.allowContentAccess = false
+        web.addJavascriptInterface(Bridge(), "Native")
+        web.webViewClient = object : WebViewClient() {
+            // Seules les pages embarquées sont chargées ; les articles s'ouvrent dans le navigateur.
+            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true
+
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                if (r.url.host != HOST) return null
+                val name = r.url.path!!.trim('/').ifEmpty { "index.html" }
+                val type = when (name.substringAfterLast('.')) {
+                    "html" -> "text/html"; "js" -> "text/javascript"; "css" -> "text/css"; else -> "text/plain"
+                }
+                return try {
+                    WebResourceResponse(type, "utf-8", assets.open(name))
+                } catch (e: java.io.IOException) {
+                    WebResourceResponse("text/plain", "utf-8", 404, "Not Found", emptyMap(), "".byteInputStream())
+                }
+            }
+        }
+        updater = Updater(this) { js("onUpdate(${JSONObject.quote(it)})") }
+        setContentView(web)
+        takeSymbol(intent)
+        web.loadUrl("https://$HOST/index.html")
+        AlertJob.schedule(this)
+    }
+
+    override fun onNewIntent(i: Intent) {
+        super.onNewIntent(i)
+        takeSymbol(i)
+        openPending()
+    }
+
+    private fun takeSymbol(i: Intent?) { if (i?.hasExtra("symbol") == true) pendingSymbol = i }
+
+    private fun openPending() {
+        val i = pendingSymbol ?: return
+        if (!ready) return
+        pendingSymbol = null
+        val s = JSONObject.quote(i.getStringExtra("symbol"))
+        val n = JSONObject.quote(i.getStringExtra("name") ?: "")
+        web.evaluateJavascript("openSymbol($s,$n)", null)
+    }
+
+    override fun onResume() { super.onResume(); web.onResume() }
+    override fun onPause() { web.onPause(); super.onPause() }
+    override fun onDestroy() { pool.shutdownNow(); updater.close(); web.destroy(); super.onDestroy() }
+
+    @Deprecated("Suffisant ici")
+    override fun onBackPressed() {
+        web.evaluateJavascript("goBack()") { if (it != "true") finish() }
+    }
+
+    private fun js(code: String) = runOnUiThread { if (!isDestroyed) web.evaluateJavascript(code, null) }
+
+    private fun view(url: String) = runOnUiThread {
+        val uri = Uri.parse(url)
+        if (uri.scheme != "https" && uri.scheme != "http") return@runOnUiThread
+        // Onglet intégré du navigateur (Custom Tab), sans bibliothèque supplémentaire.
+        val extras = Bundle().apply { putBinder("android.support.customtabs.extra.SESSION", null) }
+        try { startActivity(Intent(Intent.ACTION_VIEW, uri).putExtras(extras)) } catch (e: Exception) { js("toast('Aucun navigateur trouvé')") }
+    }
+
+    inner class Bridge {
+        @JavascriptInterface fun ready() = runOnUiThread { ready = true; openPending() }
+
+        @JavascriptInterface fun fetch(id: Int, url: String) {
+            pool.execute {
+                val code = try {
+                    "onNet($id,true,${JSONObject.quote(Net.get(url))})"
+                } catch (e: Exception) {
+                    "onNet($id,false,${JSONObject.quote(e.message ?: "Erreur")})"
+                }
+                js(code)
+            }
+        }
+
+        @JavascriptInterface fun load(key: String): String? = AlertJob.prefs(this@MainActivity).getString(key, null)
+
+        @JavascriptInterface fun save(key: String, value: String) {
+            if (key == "fired") return
+            AlertJob.prefs(this@MainActivity).edit().putString(key, value).apply()
+            if (key == "alerts") AlertJob.schedule(this@MainActivity)
+        }
+
+        @JavascriptInterface fun checkAlerts() {
+            pool.execute { try { if (AlertJob.check(this@MainActivity)) js("onFired()") } catch (e: Exception) { } }
+        }
+
+        @JavascriptInterface fun askNotif() = runOnUiThread {
+            if (Build.VERSION.SDK_INT >= 33) requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+
+        @JavascriptInterface fun version() = packageManager.getPackageInfo(packageName, 0).versionName ?: "0"
+
+        @JavascriptInterface fun install(url: String) {
+            pool.execute {
+                try { updater.install(url) } catch (e: Exception) { js("onUpdate('Téléchargement impossible. Réessaie plus tard.')") }
+            }
+        }
+
+        @JavascriptInterface fun open(url: String) = view(url)
+
+        @JavascriptInterface fun share(title: String, url: String) = runOnUiThread {
+            val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_SUBJECT, title).putExtra(Intent.EXTRA_TEXT, "$title\n$url")
+            startActivity(Intent.createChooser(i, null))
+        }
+    }
+
+    companion object { private const val HOST = "lacote.invalid" }
+}

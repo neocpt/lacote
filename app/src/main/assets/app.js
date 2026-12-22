@@ -1,0 +1,440 @@
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+/* ---------- Pont Android (ou navigateur pour les essais sur PC) ---------- */
+const N = window.Native, waiting = {};
+let netId = 0;
+window.onNet = (id, ok, body) => { const w = waiting[id]; delete waiting[id]; if (w) ok ? w[0](body) : w[1](new Error(body)); };
+const get = url => N ? new Promise((ok, ko) => { waiting[++netId] = [ok, ko]; N.fetch(netId, url); })
+  : fetch('/proxy?url=' + encodeURIComponent(url)).then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)));
+const load = (k, d) => { try { const v = N ? N.load(k) : localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
+const save = (k, v) => { const s = JSON.stringify(v); try { N ? N.save(k, s) : localStorage.setItem(k, s); } catch { toast('Enregistrement impossible'); } };
+
+/* ---------- Données de base ---------- */
+const GROUPS = [
+  ['Europe', [['^FCHI', 'CAC 40'], ['^STOXX50E', 'Euro Stoxx 50'], ['^GDAXI', 'DAX (Francfort)'], ['^FTSE', 'FTSE 100 (Londres)'], ['FTSEMIB.MI', 'FTSE MIB (Milan)'], ['^IBEX', 'IBEX 35 (Madrid)']]],
+  ['États-Unis', [['^GSPC', 'S&P 500'], ['^IXIC', 'Nasdaq'], ['^DJI', 'Dow Jones'], ['^VIX', 'VIX (volatilité)']]],
+  ['Asie', [['^N225', 'Nikkei (Tokyo)'], ['^HSI', 'Hang Seng (Hong Kong)'], ['000001.SS', 'Shanghai Composite']]],
+  ['Devises', [['EURUSD=X', 'Euro / Dollar'], ['EURGBP=X', 'Euro / Livre'], ['EURCHF=X', 'Euro / Franc suisse'], ['EURJPY=X', 'Euro / Yen']]],
+  ['Matières premières', [['GC=F', 'Or'], ['SI=F', 'Argent'], ['BZ=F', 'Pétrole Brent'], ['NG=F', 'Gaz naturel (US)'], ['HG=F', 'Cuivre']]],
+  ['Crypto', [['BTC-EUR', 'Bitcoin'], ['ETH-EUR', 'Ethereum']]]
+];
+const NAMES = Object.fromEntries(GROUPS.flatMap(g => g[1]));
+const IDEAS = [['MC.PA', 'LVMH'], ['AIR.PA', 'Airbus'], ['TTE.PA', 'TotalEnergies'], ['OR.PA', "L'Oréal"], ['BNP.PA', 'BNP Paribas'], ['NVDA', 'Nvidia'], ['AAPL', 'Apple'], ['MSFT', 'Microsoft']];
+const gnews = q => 'https://news.google.com/rss/search?hl=fr&gl=FR&ceid=FR:fr&q=' + encodeURIComponent(q);
+const SOURCES = [
+  ['bfm', 'BFM Business', 'https://www.bfmtv.com/rss/economie/'],
+  ['echos', 'Les Echos', gnews('site:lesechos.fr bourse when:3d')],
+  ['bourso', 'Boursorama', gnews('site:boursorama.com when:2d')],
+  ['zone', 'Zonebourse', gnews('site:zonebourse.com when:2d')],
+  ['inv', 'Investing.com', 'https://fr.investing.com/rss/news_25.rss'],
+  ['tribune', 'La Tribune', 'https://www.latribune.fr/rss/rubriques/bourse.html'],
+  ['monde', 'Le Monde', 'https://www.lemonde.fr/economie/rss_full.xml'],
+  ['figaro', 'Le Figaro', 'https://www.lefigaro.fr/rss/figaro_economie.xml'],
+  ['info', 'franceinfo', 'https://www.francetvinfo.fr/economie.rss'],
+  ['cnbc', 'CNBC (anglais)', 'https://www.cnbc.com/id/100003114/device/rss/rss.html']
+];
+
+let watch = load('watch', []), saved = load('saved', []), alerts = load('alerts', []), read = load('read', []);
+let conf = { off: ['cnbc'], feeds: [], hero: '^FCHI', sort: 'mine', ...load('conf', {}) };
+let Q = load('quotes', {}), news = load('news', { t: 0, list: [] });
+let tab = 'markets', filter = 'all', shown = 40, mine = { t: 0, list: [] }, newsFail = [], sheet = null, quoteTime = load('quoteTime', 0), offline = false;
+const sources = () => SOURCES.concat(conf.feeds.map(f => [f.id, f.n, f.u]));
+const activeSources = () => sources().filter(s => !conf.off.includes(s[0]));
+const nameOf = s => NAMES[s] || watch.find(w => w.s === s)?.n || Q[s]?.n || s;
+
+/* ---------- Mise en forme ---------- */
+const nf = (x, d) => x.toLocaleString('fr-FR', { minimumFractionDigits: d, maximumFractionDigits: d });
+const price = x => x == null ? '–' : nf(x, Math.abs(x) < 10 ? 4 : 2);
+const signed = (x, d = 2) => (x > 0 ? '+' : x < 0 ? '−' : '') + nf(Math.abs(x), d);
+const cls = x => x > 0 ? 'up' : x < 0 ? 'down' : '';
+const unit = c => ({ EUR: '€', USD: '$', GBP: '£', JPY: '¥', GBp: 'pence' }[c] || c);
+const hm = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const day = (t, o = { day: 'numeric', month: 'short' }) => new Date(t).toLocaleDateString('fr-FR', o);
+const sameDay = t => new Date(t).toDateString() === new Date().toDateString();
+const ago = t => {
+  if (!t) return '';
+  const m = Math.round((Date.now() - t) / 6e4);
+  return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : m < 1440 ? `il y a ${Math.round(m / 60)} h` : day(t);
+};
+function status(q) {
+  if (!q || !q.t) return '';
+  if (Core.isOpen(q, Date.now() / 1e3)) return 'Ouvert, ' + hm(q.t * 1e3);
+  return 'Fermé, ' + (sameDay(q.t * 1e3) ? hm(q.t * 1e3) : day(q.t * 1e3));
+}
+function path(pts, w, h, pad, q) {
+  if (pts.length < 2) return '';
+  const v = pts.map(p => p[1]).concat(q?.prev ?? []), lo = Math.min(...v), k = (Math.max(...v) - lo) || 1;
+  const Y = x => pad + (h - 2 * pad) * (1 - (x - lo) / k);
+  const line = pts.map((p, i) => (i ? 'L' : 'M') + (i / (pts.length - 1) * w).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('');
+  const base = q?.prev != null ? `<path d="M0 ${Y(q.prev).toFixed(1)}H${w}" stroke="var(--mute)" stroke-width="1" stroke-dasharray="2 4" opacity=".7" vector-effect="non-scaling-stroke"/>` : '';
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" aria-hidden="true" class="${cls(q.p - q.prev)}">${base}<path d="${line}" vector-effect="non-scaling-stroke"/></svg>`;
+}
+
+/* ---------- Cours ---------- */
+async function fetchQuotes(symbols) {
+  const list = [...new Set(symbols)], jobs = [];
+  for (let i = 0; i < list.length; i += 20) jobs.push(
+    get('https://query1.finance.yahoo.com/v7/finance/spark?range=1d&interval=15m&symbols=' + encodeURIComponent(list.slice(i, i + 20).join(',')))
+      .then(t => { for (const r of JSON.parse(t).spark?.result || []) if (r.response?.[0]?.meta) Q[r.symbol] = Core.quote(r.symbol, r.response[0]); }));
+  const res = await Promise.allSettled(jobs);
+  offline = res.some(r => r.status === 'rejected');
+  if (res.some(r => r.status === 'fulfilled')) {
+    if (!offline) { quoteTime = Date.now(); save('quoteTime', quoteTime); }
+    const keep = new Set([...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s)]);
+    save('quotes', Object.fromEntries(Object.entries(Q).filter(([k]) => keep.has(k))));
+  }
+}
+const allSymbols = () => [...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s)];
+
+/* ---------- Articles ---------- */
+function parseFeed(xml, src, label) {
+  const doc = new DOMParser().parseFromString(xml.trim(), 'text/xml');
+  if (doc.querySelector('parsererror')) throw new Error('Fil illisible');
+  const kid = (el, ...names) => { for (const n of names) for (const c of el.children) if (c.nodeName === n && c.textContent.trim()) return c.textContent.trim(); return ''; };
+  const plain = s => new DOMParser().parseFromString(s, 'text/html').body.textContent.trim();
+  return [...doc.querySelectorAll('item, entry')].map(el => {
+    const from = kid(el, 'source');
+    let title = plain(kid(el, 'title')), name = label;
+    if (xml.includes('NFE/5.0') && from) { if (title.endsWith(' - ' + from)) title = title.slice(0, -from.length - 3); name = src ? label : from; }
+    let img = '';
+    for (const c of el.getElementsByTagName('*')) {
+      const u = c.getAttribute('url');
+      if (u && /^(enclosure|media:content|media:thumbnail)$/.test(c.nodeName) && !/^(audio|video)/.test(c.getAttribute('type') || '')) { img = u; break; }
+    }
+    const url = kid(el, 'link') || el.querySelector('link')?.getAttribute('href') || '';
+    return { title, url, src: src || '', from: name, t: Math.min(Date.now(), Core.date(kid(el, 'pubDate', 'published', 'updated', 'dc:date'))), img: /^https:/.test(img) ? img : '' };
+  }).filter(a => a.title && /^https?:\/\//.test(a.url));
+}
+const feedCache = {};
+let googlePause = 0;
+async function getFeed(url) {
+  if (!url.startsWith('https://news.google.com/')) return get(url);
+  const c = feedCache[url];
+  if (c && Date.now() - c.t < 9e5) return c.x;
+  if (Date.now() < googlePause) { if (c) return c.x; throw new Error('En pause'); }
+  try { const x = await get(url); feedCache[url] = { t: Date.now(), x }; return x; }
+  catch (e) { if (/429|503/.test(e.message)) googlePause = Date.now() + 12e5; if (c) return c.x; throw e; }
+}
+async function fetchNews() {
+  const src = activeSources(), res = await Promise.allSettled(src.map(async s => parseFeed(await getFeed(s[2]), s[0], s[1]).slice(0, 40)));
+  newsFail = src.filter((s, i) => res[i].status === 'rejected').map(s => s[1]);
+  const ok = res.filter(r => r.status === 'fulfilled').map(r => r.value);
+  // Un fil en panne garde ses anciens articles
+  const kept = news.list.filter(a => src.some((s, i) => s[0] === a.src && res[i].status === 'rejected'));
+  if (ok.length || !src.length) { news = { t: Date.now(), list: Core.merge([...ok, kept], 300) }; save('news', news); }
+}
+// Articles déjà chargés qui citent une des valeurs
+const local = kws => news.list.filter(a => kws.some(k => Core.mentions(a.title, k)));
+const yahooNews = s => get('https://feeds.finance.yahoo.com/rss/2.0/headline?region=US&lang=en-US&s=' + encodeURIComponent(s)).then(x => parseFeed(x, '', 'Yahoo Finance (anglais)'));
+async function stockNews(s) {
+  const kw = Core.keyword(nameOf(s)), special = NAMES[s] && !s.endsWith('-EUR'), near = local([kw]);
+  try { return [...near, ...parseFeed(await getFeed(gnews(special ? `${kw} bourse when:7d` : `"${kw}" (bourse OR action OR cours) when:14d`)), '', 'Google Actualités')]; }
+  catch { try { return [...near, ...await yahooNews(s)]; } catch (e) { if (near.length) return near; throw e; } }
+}
+async function fetchMine() {
+  const kws = watch.map(w => Core.keyword(w.n)), groups = [], lists = [local(kws)];
+  let failed = false;
+  // Plusieurs valeurs par demande, pour ne pas être bloqué par Google
+  for (let i = 0; i < kws.length; i += 6) groups.push(kws.slice(i, i + 6));
+  for (const g of groups) try { lists.push(parseFeed(await getFeed(gnews(`(${g.map(k => `"${k}"`).join(' OR ')}) (bourse OR action) when:7d`)), '', 'Google Actualités')); } catch { failed = true; }
+  if (failed) for (const x of await Promise.allSettled(watch.slice(0, 10).map(w => yahooNews(w.s)))) if (x.status === 'fulfilled') lists.push(x.value.slice(0, 10));
+  if (lists.some(l => l.length)) mine = { t: Date.now(), list: Core.merge(lists, 150) };
+  else if (watch.length && failed) toast('Articles indisponibles pour le moment');
+}
+
+/* ---------- Affichage ---------- */
+function row(s, name) {
+  const q = Q[s], p = q && Core.pct(q.p, q.prev);
+  return `<button class="row" data-act="open" data-s="${esc(s)}"><span><span class="n">${esc(name)}</span><small>${esc(status(q))}</small></span>
+    ${q ? path(q.pts, 68, 30, 3, q) || '<span></span>' : '<span></span>'}<span class="v">${price(q?.p)}<span class="${cls(p)}">${p == null ? '' : signed(p) + ' %'}</span></span></button>`;
+}
+function renderMarkets() {
+  const h = conf.hero, q = Q[h], p = q && Core.pct(q.p, q.prev);
+  $('tab-markets').innerHTML = `<button class="hero" data-act="open" data-s="${esc(h)}"><span class="n">${esc(nameOf(h))}${q ? ' · ' + esc(status(q)) : ''}</span>
+    <span class="big"><b>${price(q?.p)}</b><span class="chg ${cls(p)}">${p == null ? 'Chargement…' : signed(p) + ' %'}</span></span>${q ? path(q.pts, 360, 92, 4, q) : ''}</button>`
+    + GROUPS.map(([g, l]) => `<h3>${g}</h3>` + l.filter(x => x[0] !== h).map(x => row(...x)).join('')).join('')
+    + `<p class="note" style="padding-top:16px">Cours Yahoo Finance, parfois en retard de 15 minutes. Pointillés : clôture de la veille.</p>`;
+}
+function renderWatch() {
+  const list = [...watch], pc = w => Core.pct(Q[w.s]?.p, Q[w.s]?.prev) ?? -1e9;
+  if (conf.sort === 'up') list.sort((a, b) => pc(b) - pc(a));
+  if (conf.sort === 'down') list.sort((a, b) => pc(a) - pc(b));
+  if (conf.sort === 'name') list.sort((a, b) => a.n.localeCompare(b.n));
+  const opts = [['mine', "Ordre d'ajout"], ['up', 'Plus fortes hausses'], ['down', 'Plus fortes baisses'], ['name', 'Nom']];
+  const ideas = IDEAS.filter(i => !watch.some(w => w.s === i[0]));
+  $('tab-watch').innerHTML = (watch.length
+    ? `<h3>Mes valeurs<select id="sort" aria-label="Trier">${opts.map(o => `<option value="${o[0]}"${conf.sort === o[0] ? ' selected' : ''}>${o[1]}</option>`).join('')}</select></h3>` + list.map(w => row(w.s, w.n)).join('')
+      + '<button class="more" data-act="search">Ajouter une valeur</button>'
+    : `<div class="empty"><strong>Aucune valeur suivie</strong>Cherche une action, un ETF ou une crypto, ou touche un nom pour l'ajouter.</div>
+       <button class="more" data-act="search">Chercher une valeur</button>`)
+    + (watch.length < 4 ? `<div class="chips wrap">${ideas.map(i => `<button class="chip" data-act="follow" data-s="${esc(i[0])}" data-n="${esc(i[1])}">${esc(i[1])}</button>`).join('')}</div>` : '')
+    + '<h3>Alertes de prix</h3>' + (alerts.length ? alerts.map(alertRow).join('') : `<p class="note">Ouvre la fiche d'une valeur pour être prévenu quand elle atteint un prix.</p>`);
+}
+function alertRow(a) {
+  const f = load('fired', {})[a.id];
+  return `<div class="opt"><span><button data-act="open" data-s="${esc(a.s)}">${esc(a.n)} ${a.op === '>' ? 'monte à' : 'descend à'} <b>${price(a.p)} ${esc(unit(a.c))}</b></button>
+    <small class="meta">${f ? `Atteint ${sameDay(f.t) ? 'à ' + hm(f.t) : 'le ' + day(f.t)} (${price(f.p)})` : 'En attente'}</small></span><button class="link" data-act="del-alert" data-id="${esc(a.id)}">Supprimer</button></div>`;
+}
+const arts = {};
+function article(a, tags = true) {
+  arts[a.url] = a;
+  const on = saved.some(x => x.url === a.url), u = esc(a.url);
+  const w = tags && watch.find(w => Core.mentions(a.title, Core.keyword(w.n))), p = w && Core.pct(Q[w.s]?.p, Q[w.s]?.prev);
+  return `<article class="art${read.includes(a.url) ? ' read' : ''}"><button class="go" data-act="read" data-u="${u}">${esc(a.title)}</button>
+    ${a.img ? `<img src="${esc(a.img)}" alt="" loading="lazy">` : '<span></span>'}
+    <div class="foot"><span class="meta">${esc(a.from)}${a.t ? ' · ' + ago(a.t) : ''}</span>
+    ${w ? `<button class="tag" data-act="open" data-s="${esc(w.s)}">${esc(Core.keyword(w.n))} <span class="${cls(p)}">${p == null ? '' : signed(p) + ' %'}</span></button>` : ''}
+    <button class="ic" data-act="share" data-u="${u}" aria-label="Partager"><svg viewBox="0 0 24 24"><path d="M12 15V4M8 7.5L12 4l4 3.5M6 11v8h12v-8"/></svg></button>
+    <button class="ic${on ? ' on' : ''}" data-act="keep" data-u="${u}" aria-pressed="${on}" aria-label="Garder l'article"><svg viewBox="0 0 24 24"><path d="M7 4h10v16l-5-4-5 4z"/></svg></button></div></article>`;
+}
+const match = (list, id) => { const k = Core.fold($(id).value.trim()); return k ? list.filter(a => Core.fold(a.title + ' ' + a.from).includes(k)) : list; };
+function renderNews() {
+  const src = activeSources();
+  if (!['all', 'mine'].includes(filter) && !src.some(s => s[0] === filter)) filter = 'all';
+  const x = $('news-chips').scrollLeft;
+  $('news-chips').innerHTML = [['all', 'Tout'], ['mine', 'Mes valeurs'], ...src].map(s => `<button class="chip" data-act="filter" data-f="${esc(s[0])}" aria-pressed="${filter === s[0]}">${esc(s[1])}</button>`).join('');
+  $('news-chips').scrollLeft = x;
+  const base = filter === 'mine' ? mine.list : news.list.filter(a => src.some(s => s[0] === a.src) && (filter === 'all' || a.src === filter));
+  const list = match(base, 'news-q');
+  const none = filter === 'mine' && !watch.length ? "<strong>Aucune valeur suivie</strong>Ajoute des valeurs dans l'onglet Suivi pour voir leurs articles ici."
+    : busy ? 'Chargement des articles…' : !src.length ? '<strong>Aucun fil activé</strong>Active des sources dans les réglages.' : base.length ? 'Aucun article ne correspond.' : '<strong>Aucun article</strong>Vérifie ta connexion, puis actualise.';
+  $('news-list').innerHTML = (newsFail.length && filter !== 'mine' ? `<p class="note">Indisponible pour le moment : ${esc(newsFail.join(', '))}.</p>` : '')
+    + (list.length ? list.slice(0, shown).map(a => article(a)).join('') + (list.length > shown ? '<button class="more" data-act="more">Voir plus d\'articles</button>' : '') : `<div class="empty">${none}</div>`);
+}
+function renderSaved() {
+  const list = match(saved, 'saved-q');
+  $('saved-q').hidden = !saved.length;
+  $('saved-list').innerHTML = list.length ? list.map(a => article(a)).join('') : `<div class="empty">${saved.length ? 'Aucun article ne correspond.' : "<strong>Aucun article gardé</strong>Touche le marque-page sous un article de l'onglet Actu pour le retrouver ici."}</div>`;
+}
+const TABS = { markets: ['Marchés', renderMarkets], watch: ['Suivi', renderWatch], news: ['Actu', renderNews], saved: ['Articles gardés', renderSaved] };
+function render() {
+  TABS[tab][1]();
+  $('title').textContent = TABS[tab][0];
+  const t = tab === 'news' ? (filter === 'mine' ? mine.t : news.t) : quoteTime, bad = offline && tab !== 'news' && tab !== 'saved';
+  $('stamp').className = bad ? 'bad' : '';
+  $('stamp').textContent = tab === 'saved' ? '' : bad ? 'Connexion impossible' + (t ? `, cours de ${sameDay(t) ? hm(t) : day(t)}` : '') : t ? 'À jour à ' + hm(t) : '';
+}
+function go(t) {
+  tab = t; shown = 40;
+  for (const k in TABS) $('tab-' + k).hidden = k !== t;
+  document.querySelectorAll('#nav button').forEach(b => b.dataset.tab === t ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
+  render(); scrollTo(0, 0);
+  if (t === 'news' && Date.now() - news.t > 3e5) refresh();
+}
+let busy = false;
+async function refresh(manual) {
+  if (busy) return;
+  busy = true; $('refresh').classList.add('busy');
+  if (tab === 'news') renderNews();
+  try {
+    const jobs = [fetchQuotes(allSymbols())];
+    if (tab === 'news' || manual || Date.now() - news.t > 9e5) jobs.push(filter === 'mine' && tab === 'news' ? fetchMine() : fetchNews());
+    await Promise.allSettled(jobs);
+  } finally { busy = false; $('refresh').classList.remove('busy'); }
+  render();
+  if (alerts.length && N) N.checkAlerts();
+  if (manual && offline) toast('Connexion impossible. Les derniers cours connus restent affichés.');
+}
+let toastTimer;
+function toast(m) { $('toast').textContent = m; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => $('toast').hidden = true, 3500); }
+
+/* ---------- Panneaux : fiche, recherche, réglages ---------- */
+function showSheet(kind, title, body, actions = '') {
+  sheet = { ...kind, last: sheet?.last || document.activeElement };
+  $('sheet-title').textContent = title; $('sheet-actions').innerHTML = actions; $('sheet-body').innerHTML = body;
+  $('sheet').hidden = false; $('sheet').scrollTop = 0; document.body.style.overflow = 'hidden';
+}
+window.goBack = () => {
+  if (sheet) { const l = sheet.last; sheet = null; $('sheet').hidden = true; document.body.style.overflow = ''; render(); l?.isConnected && l.focus({ preventScroll: true }); return true; }
+  if (tab !== 'markets') { go('markets'); return true; }
+  return false;
+};
+const RANGES = [['1d', '1 j', '5m'], ['5d', '5 j', '30m'], ['1mo', '1 mois', '1d'], ['1y', '1 an', '1d'], ['5y', '5 ans', '1wk']];
+const starBtn = s => { const on = watch.some(w => w.s === s); return `<button class="ic${on ? ' on' : ''}" data-act="star" aria-pressed="${on}" aria-label="Suivre cette valeur"><svg viewBox="0 0 24 24"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"/></svg></button>`; };
+window.openSymbol = (s, name) => {
+  const n = NAMES[s] || watch.find(w => w.s === s)?.n || name || nameOf(s);
+  showSheet({ kind: 'stock', s, n, range: '1d' }, n, `<div id="d-price" class="price"></div><div id="d-chart" class="chart" role="img"></div>
+    <div class="ranges">${RANGES.map(r => `<button class="chip" data-act="range" data-r="${r[0]}">${r[1]}</button>`).join('')}</div><div id="d-facts"></div>
+    <h3>Alertes de prix</h3><form class="add" id="alert-form"><input class="field" id="alert-price" inputmode="decimal" autocomplete="off" placeholder="Prix à atteindre" aria-label="Prix à atteindre"><button class="btn">Me prévenir</button></form><div id="d-alerts"></div>
+    <h3>Articles</h3><div id="d-news"><p class="note">Chargement…</p></div>`, starBtn(s));
+  renderAlerts(); loadRange('1d');
+  stockNews(s).then(l => { if (sheet?.s !== s) return; l = Core.merge([l], 25); $('d-news').innerHTML = l.length ? l.map(a => article(a, false)).join('') : '<p class="note">Aucun article récent.</p>'; })
+    .catch(() => { if (sheet?.s === s) $('d-news').innerHTML = '<p class="note">Articles indisponibles. Vérifie ta connexion.</p>'; });
+};
+const renderAlerts = () => { $('d-alerts').innerHTML = alerts.filter(a => a.s === sheet.s).map(alertRow).join('') + '<p class="note">Vérifié toutes les 15 minutes environ, même appli fermée.</p>'; };
+async function loadRange(r, quiet) {
+  const cur = sheet; cur.range = r;
+  document.querySelectorAll('.ranges .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.r === r));
+  if (!quiet) { drawPrice(r === '1d' ? Q[cur.s] : null); $('d-chart').innerHTML = '<svg></svg>'; }
+  try {
+    const x = JSON.parse(await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cur.s)}?range=${r}&interval=${RANGES.find(z => z[0] === r)[2]}`));
+    if (sheet !== cur || cur.range !== r) return;
+    const q = Core.quote(cur.s, x.chart.result[0]);
+    cur.q = q; drawPrice(q); drawChart(q, r);
+  } catch (e) {
+    if (sheet === cur && cur.range === r && !quiet) $('d-chart').innerHTML = '<p class="note">Courbe indisponible. Vérifie ta connexion, puis choisis à nouveau une période.</p>';
+  }
+}
+function drawPrice(q) {
+  if (!q) return;
+  const d = q.p - q.prev, p = Core.pct(q.p, q.prev), over = { '1d': '', '5d': ' sur 5 jours', '1mo': ' sur 1 mois', '1y': ' sur 1 an', '5y': ' sur 5 ans' }[sheet.range];
+  $('d-price').innerHTML = `<div class="big"><b>${price(q.p)}</b><span class="meta">${esc(q.type === 'INDEX' ? 'points' : unit(q.c))}</span></div>
+    <div class="big"><span class="chg ${cls(p)}">${p == null ? '' : `${signed(d, Math.abs(q.p) < 10 ? 4 : 2)} (${signed(p)} %)`}</span><span class="meta">${over || esc(status(q))}</span></div>`;
+  const span = (label, lo, hi) => lo == null || hi == null || hi <= lo ? '' : `<div class="span"><span class="meta">${label}</span><span class="bar"><i style="left:${Math.max(0, Math.min(100, (q.p - lo) / (hi - lo) * 100)).toFixed(1)}%"></i></span><div><span>${price(lo)}</span><span>${price(hi)}</span></div></div>`;
+  const day1 = Q[sheet.s] || (sheet.range === '1d' ? q : null);
+  const facts = [['Clôture de la veille', day1 ? price(day1.prev) : ''], ['Volume du jour', q.vol ? q.vol.toLocaleString('fr-FR') : ''], ['Place de cotation', q.ex], ['Code', sheet.s]].filter(f => f[1]);
+  $('d-facts').innerHTML = span('Plus bas et plus haut du jour', q.lo, q.hi) + span('Plus bas et plus haut sur 1 an', q.lo52, q.hi52)
+    + `<dl class="facts">${facts.map(f => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join('')}</dl>`;
+}
+function drawChart(q, r) {
+  const box = $('d-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 62, T = 28, B = 24, pts = q.pts;
+  if (pts.length < 2) { box.innerHTML = '<p class="note">Pas encore assez de cours pour tracer la courbe.</p>'; return; }
+  const v = pts.map(p => p[1]).concat(r === '1d' && q.prev ? q.prev : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
+  // Sur 1 jour, l'axe couvre toute la séance ; ailleurs, les jours fermés sont sautés
+  const t0 = pts[0][0], day1 = r === '1d', t1 = day1 ? Math.max(q.end > t0 ? q.end : 0, pts.at(-1)[0]) : 0;
+  const X = i => L + (W - L - R) * (day1 ? (pts[i][0] - t0) / (t1 - t0) : i / (pts.length - 1)), Y = x => T + (H - T - B) * (1 - (x - lo) / k);
+  const when = t => { t *= 1e3; return r === '1d' ? hm(t) : r === '5d' ? day(t, { weekday: 'short', day: 'numeric' }) : r === '1mo' ? day(t) : day(t, { month: 'short', year: 'numeric' }); };
+  const full = t => r === '1d' ? hm(t * 1e3) : r === '5d' ? day(t * 1e3) + ' ' + hm(t * 1e3) : day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' });
+  const grid = [lo, (lo + hi) / 2, hi].map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${price(g)}</text>`).join('');
+  const base = day1 && q.prev ? `<path d="M${L} ${Y(q.prev)}H${W - R}" stroke="var(--mute)" stroke-width="1" stroke-dasharray="2 4"/>` : '';
+  const mid = Math.floor((pts.length - 1) / 2);
+  const xs = day1 ? [[L, 'start', t0], [(L + W - R) / 2, 'middle', (t0 + t1) / 2], [W - R, 'end', t1]] : [[L, 'start', t0], [X(mid), 'middle', pts[mid][0]], [W - R, 'end', pts.at(-1)[0]]];
+  box.setAttribute('aria-label', `Courbe de ${sheet.n}, de ${price(pts[0][1])} à ${price(pts.at(-1)[1])}`);
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${base}<path class="${cls(q.p - q.prev)}" stroke-width="2" d="${pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('')}"/>
+    ${xs.map(x => `<text x="${x[0].toFixed(1)}" y="${H - 5}" text-anchor="${x[1]}">${esc(when(x[2]))}</text>`).join('')}<g id="cross"></g></svg><div class="tip" hidden></div>`;
+  const tip = box.querySelector('.tip'), cross = box.querySelector('#cross');
+  const move = e => {
+    const x = e.clientX - box.getBoundingClientRect().left;
+    let i = 0; for (let j = 1; j < pts.length; j++) if (Math.abs(X(j) - x) < Math.abs(X(i) - x)) i = j;
+    cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(pts[i][1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
+    tip.textContent = `${price(pts[i][1])}, ${full(pts[i][0])}`; tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
+  };
+  const out = () => { cross.innerHTML = ''; tip.hidden = true; };
+  box.onpointerdown = move; box.onpointermove = move; box.onpointerleave = out; box.onpointercancel = out;
+}
+function openSearch() {
+  showSheet({ kind: 'search' }, 'Chercher une valeur', '<input class="field" id="find" type="search" autocomplete="off" placeholder="Nom ou code : Airbus, NVDA, CW8…" aria-label="Nom ou code"><div id="found"></div>');
+  $('find').focus();
+}
+let findTimer;
+function find(v) {
+  clearTimeout(findTimer);
+  v = v.trim();
+  if (v.length < 2) { $('found').innerHTML = ''; return; }
+  findTimer = setTimeout(async () => {
+    const still = () => sheet?.kind === 'search' && $('find').value.trim() === v;
+    try {
+      const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=15&newsCount=0&q=' + encodeURIComponent(v))).quotes || []).filter(q => q.symbol && q.quoteType !== 'OPTION');
+      if (!still()) return;
+      const kinds = { EQUITY: 'Action', ETF: 'ETF', INDEX: 'Indice', CURRENCY: 'Devise', CRYPTOCURRENCY: 'Crypto', FUTURE: 'Contrat à terme', MUTUALFUND: 'Fonds' };
+      $('found').innerHTML = l.map(q => { const n = q.longname || q.shortname || q.symbol; return `<button class="row plain" data-act="open" data-s="${esc(q.symbol)}" data-n="${esc(n)}"><span><span class="n">${esc(n)}</span><small>${esc([kinds[q.quoteType] || q.typeDisp, q.exchDisp].filter(Boolean).join(', '))}</small></span><small>${esc(q.symbol)}</small></button>`; }).join('') || '<p class="note">Aucun résultat. Essaie le code de la valeur ou son nom complet.</p>';
+    } catch { if (still()) $('found').innerHTML = '<p class="note">Recherche impossible. Vérifie ta connexion.</p>'; }
+  }, 350);
+}
+function openSettings() {
+  showSheet({ kind: 'settings' }, 'Réglages', `<h3>Indice affiché en grand</h3><select class="field" id="hero" aria-label="Indice affiché en grand">${GROUPS.map(g => `<optgroup label="${g[0]}">${g[1].map(x => `<option value="${esc(x[0])}"${conf.hero === x[0] ? ' selected' : ''}>${esc(x[1])}</option>`).join('')}</optgroup>`).join('')}</select>
+    <h3>Fils d'articles</h3>${sources().map(s => `<label class="opt"><span>${esc(s[1])}</span>${conf.feeds.some(f => f.id === s[0]) ? `<button class="link" data-act="del-feed" data-id="${esc(s[0])}">Supprimer</button>` : ''}<input type="checkbox" data-src="${esc(s[0])}"${conf.off.includes(s[0]) ? '' : ' checked'}></label>`).join('')}
+    <h3>Ajouter un fil RSS</h3><form class="add" id="feed-form"><input class="field" id="feed-url" inputmode="url" autocomplete="off" placeholder="https://…" aria-label="Adresse du fil RSS"><button class="btn">Ajouter</button></form>
+    <h3>Application</h3><div class="opt"><span>Version ${N ? esc(N.version()) : 'd\'essai'}</span><button class="link" data-act="check-update">Chercher une mise à jour</button></div>`);
+}
+
+/* ---------- Mises à jour de l'appli ---------- */
+let upd = null;
+async function checkUpdate(manual) {
+  if (!N) return;
+  if (!manual && Date.now() - load('updTime', 0) < 6 * 36e5 && !load('upd', null)) return;
+  try {
+    upd = Core.update(JSON.parse(await get('https://api.github.com/repos/neocpt/lacote/releases/latest')), N.version());
+    save('updTime', Date.now()); save('upd', upd && upd.v);
+    if (manual) toast(upd ? `Version ${upd.v} disponible` : 'Tu as la dernière version');
+  } catch { if (manual) toast('Vérification impossible. Réessaie plus tard.'); }
+  $('update').hidden = !upd;
+  if (upd) $('update').innerHTML = `<span>Version ${upd.v} disponible<small>${esc(upd.notes)}</small></span><button class="btn" data-act="install">Installer</button>`;
+  if (manual && upd) goBack();
+}
+window.onUpdate = m => { const b = document.querySelector('#update .btn'); if (b) { b.disabled = false; b.textContent = 'Installer'; } if (m) toast(m); };
+
+/* ---------- Actions ---------- */
+function follow(s, n) {
+  const i = watch.findIndex(w => w.s === s);
+  if (i >= 0) watch.splice(i, 1); else watch.push({ s, n });
+  mine.t = 0; save('watch', watch);
+  toast(i >= 0 ? `${n} retiré du suivi` : `${n} ajouté au suivi`);
+  if (i < 0 && !Q[s]) fetchQuotes([s]).then(() => { if (!sheet) render(); });
+}
+const ACT = {
+  back: goBack, 'check-update': () => checkUpdate(true),
+  install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
+  open: d => openSymbol(d.s, d.n), range: d => loadRange(d.r),
+  follow: d => { follow(d.s, d.n); render(); },
+  star: () => { follow(sheet.s, sheet.n); $('sheet-actions').innerHTML = starBtn(sheet.s); },
+  filter: async d => { filter = d.f; shown = 40; render(); if (filter === 'mine' && watch.length && Date.now() - mine.t > 3e5) refresh(); },
+  more: () => { shown += 40; renderNews(); },
+  read: (d, el) => {
+    if (!read.includes(d.u)) { read.push(d.u); read = read.slice(-500); save('read', read); }
+    el.closest('.art').classList.add('read');
+    N ? N.open(d.u) : window.open(d.u, '_blank', 'noopener');
+  },
+  share: d => N ? N.share(arts[d.u].title, d.u) : navigator.clipboard?.writeText(d.u).then(() => toast('Lien copié')),
+  keep: (d, el) => {
+    const i = saved.findIndex(a => a.url === d.u);
+    if (i >= 0) saved.splice(i, 1); else saved.unshift(arts[d.u]);
+    save('saved', saved); toast(i >= 0 ? 'Article retiré' : 'Article gardé');
+    if (tab === 'saved' && !sheet) return renderSaved();
+    el.classList.toggle('on', i < 0); el.setAttribute('aria-pressed', i < 0);
+  },
+  'del-alert': d => { alerts = alerts.filter(a => a.id !== d.id); save('alerts', alerts); sheet?.kind === 'stock' ? renderAlerts() : render(); },
+  'del-feed': d => { conf.feeds = conf.feeds.filter(f => f.id !== d.id); save('conf', conf); openSettings(); }
+};
+document.addEventListener('click', e => {
+  const t = e.target.closest('[data-tab]'); if (t) return go(t.dataset.tab);
+  const b = e.target.closest('[data-act]'); if (b) { if (b.closest('label')) e.preventDefault(); ACT[b.dataset.act](b.dataset, b); }
+});
+document.addEventListener('input', e => {
+  if (e.target.id === 'find') find(e.target.value);
+  if (e.target.id === 'news-q') { shown = 40; renderNews(); }
+  if (e.target.id === 'saved-q') renderSaved();
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'sort') { conf.sort = t.value; save('conf', conf); renderWatch(); }
+  if (t.id === 'hero') { conf.hero = t.value; save('conf', conf); }
+  if (t.dataset.src) { conf.off = t.checked ? conf.off.filter(x => x !== t.dataset.src) : [...conf.off, t.dataset.src]; save('conf', conf); news.t = 0; }
+});
+document.addEventListener('submit', async e => {
+  e.preventDefault();
+  if (e.target.id === 'alert-form') {
+    const p = Core.number($('alert-price').value), q = Q[sheet.s] || sheet.q;
+    if (!p) return toast('Écris un prix, par exemple 210,50');
+    if (q?.p == null) return toast('Attends que le cours soit chargé');
+    if (p === q.p) return toast('Ce prix est déjà le cours actuel');
+    alerts.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), s: sheet.s, n: sheet.n, c: q.type === 'INDEX' ? '' : q.c, p, op: p > q.p ? '>' : '<' });
+    save('alerts', alerts); $('alert-price').value = ''; $('alert-price').blur(); renderAlerts(); toast('Alerte créée');
+    if (N) N.askNotif();
+  }
+  if (e.target.id === 'feed-form') {
+    let u = $('feed-url').value.trim();
+    if (!/^https:\/\/\S+\.\S+/.test(u)) return toast("L'adresse doit commencer par https://");
+    if (sources().some(s => s[2] === u)) return toast('Ce fil est déjà dans la liste');
+    try {
+      const xml = await get(u); if (!parseFeed(xml, 'x', '').length) throw 0;
+      const n = new DOMParser().parseFromString(xml.trim(), 'text/xml').querySelector('channel > title, feed > title')?.textContent.trim().slice(0, 40) || new URL(u).hostname;
+      conf.feeds.push({ id: 'f' + Date.now(), n, u }); save('conf', conf); news.t = 0; toast(n + ' ajouté');
+      if (sheet?.kind === 'settings') openSettings();
+    } catch { toast("Aucun article trouvé à cette adresse. Il faut l'adresse du fil RSS, pas celle du site."); }
+  }
+});
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG') e.target.replaceWith(document.createElement('span')); }, true);
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) goBack(); });
+window.onFired = () => { if (sheet?.kind === 'stock') renderAlerts(); else if (!sheet && tab === 'watch') render(); };
+
+/* ---------- Mise à jour automatique ---------- */
+const tick = async () => { if (document.hidden) return; await refresh(); if (sheet?.kind === 'stock' && sheet.range === '1d' && $('d-chart').querySelector('.tip')?.hidden !== false) loadRange('1d', true); };
+setInterval(tick, 6e4);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - quoteTime > 3e4) tick(); if (!document.hidden) checkUpdate(); });
+addEventListener('resize', () => { if (sheet?.q && $('d-chart')) drawChart(sheet.q, sheet.range); });
+go('markets'); refresh(); checkUpdate();
+if (N) N.ready();

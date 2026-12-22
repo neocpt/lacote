@@ -1,0 +1,39 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.neo.lacote'
+    compileSdk 34
+    defaultConfig {
+        applicationId "com.neo.lacote"
+        minSdk 26
+        targetSdk 34
+        versionCode appVersion.toInteger()
+        versionName appVersion
+    }
+    // Clé de signature hors du dépôt : sans elle, plus aucune mise à jour possible
+    def keyFile = file('C:/dev/LaCote-cle/cle.properties')
+    if (keyFile.exists()) {
+        def k = new Properties()
+        keyFile.withInputStream { k.load(it) }
+        signingConfigs {
+            perso {
+                storeFile file(k['storeFile'])
+                storePassword k['password']
+                keyAlias 'lacote'
+                keyPassword k['password']
+            }
+        }
+        buildTypes {
+            debug { signingConfig signingConfigs.perso }
+            release { signingConfig signingConfigs.perso }
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
