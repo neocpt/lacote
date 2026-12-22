@@ -56,6 +56,31 @@ const Core = {
     const k = m[1].toLowerCase(), n = (m[2] || '').replace('.', ',');
     return k === 'buy' ? { dir: 1, text: 'Vient d\'acheter' } : k === 'add' ? { dir: 1, text: `A acheté ${n} % de plus` } : k === 'sell' ? { dir: -1, text: 'A vendu' } : { dir: -1, text: `A réduit de ${n} %` };
   },
+  // Part des analystes qui conseillent d'acheter, aujourd'hui et il y a 3 mois
+  trend(list) {
+    const at = p => { const t = (list || []).find(x => x.period === p); if (!t) return null; const b = (t.strongBuy || 0) + (t.buy || 0), n = b + (t.hold || 0) + (t.sell || 0) + (t.strongSell || 0); return n ? Math.round(b / n * 100) : null; };
+    const now = at('0m'), old = at('-3m');
+    return now == null || old == null ? null : { now, old, dir: now - old >= 3 ? 1 : now - old <= -3 ? -1 : 0 };
+  },
+  // Dernier avis de chaque banque ; au moins les 3 derniers mois, un an s'il y en a peu
+  banks(history, now) {
+    const seen = new Set(), all = [];
+    for (const h of [...(history || [])].sort((a, b) => b.epochGradeDate - a.epochGradeDate)) {
+      if (!h.firm || seen.has(h.firm) || h.epochGradeDate < now - 365 * 86400) continue;
+      seen.add(h.firm); all.push(h);
+    }
+    const recent = all.filter(h => h.epochGradeDate >= now - 90 * 86400);
+    return recent.length >= 6 ? recent : all.slice(0, 6);
+  },
+  // Vrais achats et ventes des dirigeants sur 6 mois (ni dons, ni actions offertes par l'entreprise)
+  insiders(list, now) {
+    return (list || []).map(t => ({ who: t.filerName, job: t.filerRelation, n: t.shares?.raw, t: t.startDate?.raw, dir: /^(sale|sold)/i.test(t.transactionText) ? -1 : /^(purchase|bought)/i.test(t.transactionText) ? 1 : 0 }))
+      .filter(t => t.dir && t.who && t.t >= now - 183 * 86400).sort((a, b) => b.t - a.t);
+  },
+  job(j) {
+    return { 'Chief Executive Officer': 'Directeur général', 'Chief Financial Officer': 'Directeur financier', 'Chief Operating Officer': 'Directeur des opérations', 'Chief Technology Officer': 'Directeur technique', 'General Counsel': 'Directeur juridique', Director: 'Administrateur', Officer: 'Dirigeant', President: 'Président' }[j] || j || 'Dirigeant';
+  },
+  aboutAnalysts(title) { return /analyste|objectifs? de cours|recommandations? (de|à) (surpond|sous-pond|achat|acheter|vente|vendre|neutre|conserver)|surpond|sous-pond|dégradation d|\b(bernstein|goldman|jefferies|barclays|jp ?morgan|ubs|bofa|berenberg|oddo|deutsche bank|morgan stanley|citi|citigroup|hsbc|rbc|kepler)\b/i.test(title); },
   // Version publiée sur GitHub -> { v, url, notes } si elle est plus récente
   update(rel, current) {
     const v = parseInt(String(rel.tag_name || '').replace(/^v/, ''), 10), f = (rel.assets || []).find(a => a.name === 'lacote.apk');

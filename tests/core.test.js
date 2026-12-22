@@ -27,3 +27,22 @@ test('avis traduits', () => {
   for (const [a, b] of [['Overweight', 'Acheter'], ['Underweight', 'Vendre'], ['Equal-Weight', 'Garder'], ['Market Perform', 'Garder'], ['Underperform', 'Vendre'], ['Outperform', 'Acheter'], ['In-Line', 'Garder'], ['Strong Buy', 'Acheter']]) eq(C.grade(a), b);
   eq(C.move('Reduce 25.99%').text, 'A réduit de 25,99 %'); eq(C.move('Buy ').dir, 1); eq(C.move('').dir, 0);
 });
+test('évolution des avis', () => {
+  const t = C.trend([{ period: '0m', strongBuy: 11, buy: 40, hold: 12, sell: 2 }, { period: '-3m', strongBuy: 10, buy: 49, hold: 2, sell: 1 }]);
+  eq(t.now, 78); eq(t.old, 95); eq(t.dir, -1); eq(C.trend([]), null); eq(C.trend(undefined), null);
+});
+test('un seul avis par banque, le plus récent', () => {
+  const D = 86400, now = 1000 * D, h = (firm, d, g) => ({ firm, epochGradeDate: now - d * D, toGrade: g });
+  const l = C.banks([h('A', 50, 'x'), h('A', 5, 'y'), h('B', 200, 'z'), h('C', 400, 'z')], now);
+  eq(l.length, 2); eq(l[0].toGrade, 'y'); eq(C.banks(undefined, now).length, 0);
+  eq(C.banks([...'ABCDEFG'].map((f, i) => h(f, i * 10)).concat(h('Z', 200)), now).length, 7);
+});
+test('dirigeants : seulement les vrais achats et ventes récents', () => {
+  const D = 86400, now = 1000 * D, t = (x, d) => ({ filerName: 'N', transactionText: x, startDate: { raw: now - d * D } });
+  const l = C.insiders([t('Sale at price 1', 9), t('Bought at price 1', 3), t('Stock Gift at price 0', 1), t('Stock Award(Grant)', 1), t('Sale at price 1', 300)], now);
+  eq(l.length, 2); eq(l[0].dir, 1); eq(l[1].dir, -1);
+});
+test('articles qui parlent vraiment des analystes', () => {
+  for (const t of ['Citi relève son objectif de cours sur Airbus', "Avis d'analystes : Airbus", 'Airbus chute après une dégradation de Berenberg', 'Barclays maintient sa recommandation de surpondérer']) eq(C.aboutAnalysts(t), true);
+  for (const t of ['Airbus entre dans le vif du sujet pour atteindre son objectif de livraisons', 'Airbus et Safran sous pression après une recommandation de sécurité', 'Airbus et la capacité des citoyens']) eq(C.aboutAnalysts(t), false);
+});

@@ -295,11 +295,15 @@ function drawPrice(q) {
 /* ---------- Avis : analystes et grands investisseurs ---------- */
 async function loadViews(q) {
   const cur = sheet, s = cur.s, us = !/\./.test(s) && q.c === 'USD';
-  $('d-views').innerHTML = '<h3>Avis des analystes</h3><div id="v-banks"><p class="note">Chargement…</p></div><h3>Grands investisseurs</h3><div id="v-pros"><p class="note">'
-    + (us ? 'Chargement…' : "Ils ne déclarent publiquement que leurs actions cotées aux États-Unis.") + '</p></div>';
+  $('d-views').innerHTML = '<div id="v-next"></div><h3>Avis des analystes</h3><div id="v-banks"><p class="note">Chargement…</p></div><h3>Grands investisseurs</h3><div id="v-pros"><p class="note">'
+    + (us ? 'Chargement…' : "Ils ne déclarent publiquement que leurs actions cotées aux États-Unis.") + '</p></div><div id="v-boss"></div>';
   const put = (id, html) => { if (sheet === cur) $(id).innerHTML = html; };
-  getCrumb('https://query1.finance.yahoo.com/v10/finance/quoteSummary/' + encodeURIComponent(s) + '?modules=financialData,recommendationTrend,upgradeDowngradeHistory')
-    .then(t => put('v-banks', banksHtml(JSON.parse(t).quoteSummary.result[0], q)))
+  getCrumb('https://query1.finance.yahoo.com/v10/finance/quoteSummary/' + encodeURIComponent(s) + '?modules=financialData,recommendationTrend,upgradeDowngradeHistory,calendarEvents,insiderTransactions')
+    .then(t => {
+      const x = JSON.parse(t).quoteSummary.result[0];
+      put('v-next', nextHtml(x)); put('v-banks', banksHtml(x, q)); put('v-boss', bossHtml(x));
+      if (q.c !== 'USD' || !x.upgradeDowngradeHistory?.history?.length) return analystNews(cur, put);
+    })
     .catch(e => put('v-banks', `<p class="note">${/404/.test(e.message) ? 'Aucun analyste ne suit cette action.' : 'Avis indisponibles pour le moment.'}</p>`));
   if (us) get('https://www.dataroma.com/m/stock.php?sym=' + encodeURIComponent(s.replace('-', '.')))
     .then(t => put('v-pros', prosHtml(t))).catch(() => put('v-pros', '<p class="note">Informations indisponibles pour le moment.</p>'));
@@ -311,12 +315,37 @@ function banksHtml(x, q) {
   // Objectif comparable au cours seulement dans la même devise
   const same = !f.financialCurrency || f.financialCurrency === q.c;
   if (!n && !mean) return '<p class="note">Aucun analyste ne suit cette action.</p>';
-  const last = (x.upgradeDowngradeHistory?.history || []).slice(0, 6);
+  // Yahoo donne ces objectifs en dollars : affichés seulement si l'action est cotée en dollars
+  const last = Core.banks(x.upgradeDowngradeHistory?.history, Date.now() / 1e3), tr = Core.trend(x.recommendationTrend?.trend);
   return (n ? `<div class="votes" role="img" aria-label="${parts.map(p => p[0] + ' ' + p[1]).join(', ')}">${parts.filter(p => p[1]).map(p => `<i class="${p[2]}" style="flex:${p[1]}"></i>`).join('')}</div>
     <div class="votes-l">${parts.map(p => `<span><b>${p[1]}</b> ${p[0].toLowerCase()}</span>`).join('')}</div>` : '')
+    + (tr ? `<p class="trend"><b class="${cls(tr.dir)}">${tr.dir > 0 ? 'Plus positifs' : tr.dir < 0 ? 'Moins positifs' : 'Avis stables'}</b> ${tr.dir ? "qu'il y a" : 'depuis'} 3 mois : ${tr.now} % conseillent d'acheter${tr.now === tr.old ? '' : `, contre ${tr.old} %`}.</p>` : '')
     + (mean && same ? `<dl class="facts"><div><dt>Objectif de prix moyen</dt><dd>${price(mean)} ${u} <span class="${cls(gap)}">${signed(gap)} %</span></dd></div><div><dt>Du plus prudent au plus optimiste</dt><dd>${price(lo)} à ${price(hi)}</dd></div></dl>` : '')
-    + last.map(h => `<div class="row plain"><span><span class="n">${esc(h.firm)}</span><small>${day(h.epochGradeDate * 1e3, { day: 'numeric', month: 'short', year: 'numeric' })}</small></span><span class="v">${esc(Core.grade(h.toGrade))}${h.currentPriceTarget ? `<span>objectif ${price(h.currentPriceTarget)}</span>` : ''}</span></div>`).join('')
+    + last.map((h, i) => `<div class="row plain"${i > 5 ? ' hidden' : ''}><span><span class="n">${esc(h.firm)}</span><small>${day(h.epochGradeDate * 1e3, { day: 'numeric', month: 'short', year: 'numeric' })}</small></span><span class="v">${esc(Core.grade(h.toGrade))}${h.currentPriceTarget && q.c === 'USD' ? `<span>objectif ${price(h.currentPriceTarget)}${h.priorPriceTarget && h.priorPriceTarget !== h.currentPriceTarget ? `, avant ${price(h.priorPriceTarget)}` : ''}</span>` : ''}</span></div>`).join('')
+    + (last.length > 6 ? `<button class="more" data-act="all-banks">Voir tous les avis (${last.length})</button>` : '') + '<div id="v-press"></div>'
     + '<p class="note">Source : Yahoo Finance. Les analystes se trompent souvent, à croiser avec tes propres recherches.</p>';
+}
+function nextHtml(x) {
+  const e = x.calendarEvents?.earnings, d = e?.earningsDate?.[0]?.fmt, t = d && Date.parse(d);
+  if (!t || t < Date.now() - 864e5) return '';
+  const n = Math.max(0, Math.ceil((t - Date.now()) / 864e5));
+  return `<dl class="facts"><div class="full"><dt>Prochains résultats de l'entreprise</dt><dd>${day(t, { day: 'numeric', month: 'long', year: 'numeric' })}<span class="meta">${n ? `Dans ${n} jour${n > 1 ? 's' : ''}` : "Aujourd'hui"}${e.isEarningsDateEstimate ? ', date estimée' : ''}. Le cours bouge souvent beaucoup ce jour-là.</span></dd></div></dl>`;
+}
+function bossHtml(x) {
+  const l = Core.insiders(x.insiderTransactions?.transactions, Date.now() / 1e3);
+  if (!l.length) return '';
+  const up = l.filter(t => t.dir > 0).length, down = l.length - up, title = s => s.replace(/[()]/g, '').toLowerCase().replace(/(^|[\s'-])\p{L}/gu, c => c.toUpperCase());
+  return `<h3>Dirigeants de l'entreprise</h3><p class="trend">Sur 6 mois : <b>${up}</b> achat${up > 1 ? 's' : ''} et <b>${down}</b> vente${down > 1 ? 's' : ''}.</p>`
+    + l.slice(0, 5).map(t => `<div class="row plain"><span><span class="n">${esc(title(t.who))}</span><small>${esc(Core.job(t.job))}, ${day(t.t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' })}</small></span><span class="${cls(t.dir)} mv">${t.dir > 0 ? 'A acheté' : 'A vendu'}${t.n ? ` ${t.n.toLocaleString('fr-FR')} actions` : ''}</span></div>`).join('')
+    + '<p class="note">Une vente est souvent prévue à l\'avance et ne veut pas dire grand-chose. Un achat est plus parlant.</p>';
+}
+// Sans avis détaillés banque par banque (actions françaises), on montre les articles qui en parlent
+async function analystNews(cur, put) {
+  try {
+    const kw = Core.keyword(cur.n), l = parseFeed(await getFeed(gnews(`"${kw}" ("objectif de cours" OR analystes OR recommandation) when:60d`)), '', 'Google Actualités');
+    const keep = Core.merge([l.filter(a => Core.mentions(a.title, kw) && Core.aboutAnalysts(a.title))], 8);
+    if (keep.length && sheet === cur && $('v-press')) put('v-press', '<h3>Les banques dans la presse</h3>' + keep.map(a => article(a, false)).join(''));
+  } catch { /* le reste des avis suffit */ }
 }
 function prosHtml(html) {
   const rows = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('table#grid tbody tr')].map(r => ({ who: r.querySelector('.firm')?.textContent.trim(), part: r.children[2]?.textContent.trim(), move: Core.move(r.children[3]?.textContent) })).filter(r => r.who);
@@ -434,6 +463,7 @@ function follow(s, n) {
 }
 const ACT = {
   back: goBack, 'check-update': () => checkUpdate(true),
+  'all-banks': (d, b) => { $('v-banks').querySelectorAll('.row[hidden]').forEach(r => r.hidden = false); b.remove(); },
   buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
   open: d => openSymbol(d.s, d.n), range: d => loadRange(d.r),
   follow: d => { follow(d.s, d.n); render(); },
