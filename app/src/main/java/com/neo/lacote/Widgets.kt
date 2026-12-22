@@ -160,7 +160,7 @@ object Widgets {
             setTextViewText(R.id.day, if (empty) "Touche pour ajouter tes achats" else "Aujourd'hui " + (if (hide) "" else euro(value - before) + "  ") + percent(day))
             setTextColor(R.id.day, tint(c, if (empty) null else day))
             setViewVisibility(R.id.gain, if (empty || gain == null) View.GONE else View.VISIBLE)
-            setTextViewText(R.id.gain, "Depuis l'achat " + (if (hide) "" else euro(costNow - cost) + "  ") + percent(gain))
+            setTextViewText(R.id.gain, "Au total " + (if (hide) "" else euro(costNow - cost) + "  ") + percent(gain))
             setTextColor(R.id.gain, tint(c, gain))
             setOnClickPendingIntent(android.R.id.background, open(c, 94, { putExtra("tab", "wallet") }))
         }
