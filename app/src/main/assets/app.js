@@ -119,17 +119,24 @@ function share() {
 }
 // Code ISIN -> symbole Yahoo, de préférence sur une place en euros
 const CRYPTO = { Bitcoin: 'BTC-EUR', Ethereum: 'ETH-EUR', Solana: 'SOL-EUR', XRP: 'XRP-EUR', Cardano: 'ADA-EUR', Dogecoin: 'DOGE-EUR', Litecoin: 'LTC-EUR', Polkadot: 'DOT-USD', Chainlink: 'LINK-EUR' };
+let resolveAt = 0, resolving = false;
 async function resolveSymbols() {
   const todo = [...new Map(tx.filter(t => t.i && !symOf[t.i]).map(t => [t.i, t])).values()];
-  for (let i = 0; i < todo.length; i += 5) await Promise.allSettled(todo.slice(i, i + 5).map(async t => {
+  if (!todo.length || resolving || Date.now() < resolveAt) return;
+  resolving = true;
+  let failed = false;
+  for (let i = 0; i < todo.length; i += 5) (await Promise.allSettled(todo.slice(i, i + 5).map(async t => {
     if (/CRYPTO/i.test(t.a) || t.i.startsWith('XF000')) { const s = CRYPTO[t.n.replace(/ \(.*/, '')]; if (s) symOf[t.i] = { s }; return; }
     const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=10&newsCount=0&q=' + t.i)).quotes || []).filter(q => q.symbol);
     const rank = q => t.i.startsWith('US') && !q.symbol.includes('.') ? 0 : 1 + ['.PA', '.AS', '.DE', '.MI', '.MC', '.BR'].findIndex(e => q.symbol.endsWith(e)) || 9;
     if (l.length) symOf[t.i] = { s: l.sort((a, b) => rank(a) - rank(b))[0].symbol };
-  }));
+  }))).forEach(r => { if (r.status === 'rejected') failed = true; });
+  resolving = false;
+  // Panne : nouvel essai à la prochaine actualisation. Valeur inconnue de Yahoo : dans une heure.
+  resolveAt = failed ? 0 : Date.now() + 36e5;
   save('symOf', symOf);
 }
-async function loadWallet() { await resolveSymbols(); await fetchQuotes(walletSymbols()); if (walletSymbols().some(s => !Q[s])) await fetchQuotes(walletSymbols()); share(); if (!sheet) render(); }
+async function loadWallet() { resolveAt = 0; await resolveSymbols(); await fetchQuotes(walletSymbols()); if (walletSymbols().some(s => !Q[s])) await fetchQuotes(walletSymbols()); share(); if (!sheet) render(); }
 const euro = (x, sign) => conf.hide ? '•••' : (sign ? signed(x) : nf(x, 2)) + ' €';
 const parts = q => conf.hide ? '•••' : q.toLocaleString('fr-FR', { maximumFractionDigits: 4 }) + (q >= 2 ? ' parts' : ' part');
 const gainHtml = (g, base) => `<span class="${cls(g)}">${euro(g, true)}${base > 0 ? ` (${signed(g / base * 100)} %)` : ''}</span>`;
@@ -149,7 +156,7 @@ function renderWallet() {
     <h3>Mes positions</h3>` + w.held.map(p => {
       const share = p.value == null || !w.value ? 0 : p.value / w.value * 100;
       return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small></span>
-        <span class="v">${p.value == null ? '<small>Cours introuvable</small>' : euro(p.value)}${p.gain == null ? '' : gainHtml(p.gain, p.cost)}</span><span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
+        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${p.gain == null ? '' : gainHtml(p.gain, p.cost)}</span><span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
     }).join('')
     + (w.missing ? `<p class="note">${w.missing > 1 ? w.missing + ' positions ne sont pas comptées' : "Une position n'est pas comptée"} dans le total, faute de cours.</p>` : '')
     + (both.length ? `<p class="note">Attention : ${esc(both.map(p => p.n).join(', '))} vient de Trade Republic et de tes notes à la main. Supprime tes notes pour ne pas compter deux fois.</p>` : '')
@@ -324,6 +331,7 @@ async function refresh(manual) {
   busy = true; $('refresh').classList.add('busy');
   if (tab === 'news') renderNews();
   try {
+    await resolveSymbols();
     const jobs = [fetchQuotes(allSymbols())];
     if (tab === 'news' || manual || Date.now() - news.t > 9e5) jobs.push(filter === 'mine' && tab === 'news' ? fetchMine() : fetchNews());
     await Promise.allSettled(jobs);
