@@ -64,6 +64,25 @@ test('split et vente totale', () => {
   const s = C.positions([{ d: '1', i: 'A', n: 'A', k: 't', q: 3, cash: -30 }, { d: '2', i: 'A', n: 'A', k: 't', q: -3, cash: 45 }], t => t.i)[0];
   eq(s.q, 0); eq(s.cost, 0); eq(s.real, 15);
 });
+test('notifications Trade Republic', () => {
+  const N = (a, b) => { const r = C.tradeNotif(a, b); return r && [r.dir, r.q, r.price, r.total, r.sure].join('|'); };
+  eq(N('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"), '1|2|207.4|0|true');
+  eq(N('Ordre exécuté', "Vente de 1,5 parts d'Airbus pour 1\u202f311,10 €"), '-1|1.5|0|1311.1|true');
+  eq(N('Order executed', 'You bought 0.25 shares of NVIDIA at €126.10'), '1|0.25|126.1|0|true');
+  eq(N('Verkauf ausgeführt', '3 Stück Airbus zu 200,00 €'), '-1|3|200|0|true');
+  eq(N("Plan d'épargne exécuté", '50 € investis dans MSCI World'), '1|0|0|50|false');
+  eq(N('Ordre exécuté', 'Airbus'), '0|0|0|0|false');
+  eq(N('Airbus', 'Achat de 1,234 parts exécuté à 200 €').endsWith('false'), true);
+  eq(N('Achat exécuté', '2 actions Airbus à 200 €, total 900 €').endsWith('false'), true);
+  for (const [a, b] of [['Ordre annulé', "Achat de 2 actions Airbus"], ["Plan d'épargne", 'Ton plan de 50 € sera exécuté demain'], ['Airbus', '+5 % aujourd’hui'], ['Ordre créé', "Ton ordre n'est pas exécuté"]]) eq(C.tradeNotif(a, b), null);
+});
+test('valeur citée et import qui remplace les notifications', () => {
+  const l = [{ s: 'A', n: 'Airbus SE' }, { s: 'M', n: 'MSCI World' }, { s: 'E', n: 'MSCI World ESG' }];
+  eq(C.named('Achat Airbus exécuté', l).map(x => x.s).join(), 'A'); eq(C.named('Achat MSCI World ESG', l).map(x => x.s).join(), 'E'); eq(C.named('Airbusiness', l).length, 0);
+  const op = (id, src, d, q) => ({ id, src, d, q, k: 't', i: 'A', cash: -q }), f = [op('a', 'tr', '2026-01-01T10:00:00Z', 1), op('b', 'tr', '2026-02-01T10:00:00Z', 2)];
+  const tx = [op('x', 'tn', '2026-01-10T10:00:00Z', 5), op('y', 'tn', '2026-02-01T18:00:00Z', 2), op('z', 'tn', '2026-02-01T18:00:00Z', 2), op('w', 'tn', '2026-02-09T10:00:00Z', 2), op('m', 'me', '2026-01-10T10:00:00Z', 1)];
+  eq(C.reconcile(tx, f, t => t.i).map(t => t.id).join(), 'z,w,m');
+});
 test('fichier avec points-virgules et devises', () => {
   eq(C.csv('a;b\r\n1;"x;y"\r\n')[0].b, 'x;y'); eq(C.fx('GBp').k, 100); eq(C.fx('EUR').fx, ''); eq(C.fx('USD').fx, 'EURUSD=X');
 });

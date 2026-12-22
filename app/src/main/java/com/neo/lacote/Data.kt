@@ -9,7 +9,7 @@ import java.net.URLEncoder
 /** Stockage partagé entre l'interface, les alertes et les widgets. */
 object Data {
     /** Le portefeuille est dans un fichier à part, exclu des sauvegardes en ligne d'Android. */
-    private val PRIVATE = setOf("tx", "pos")
+    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias")
 
     fun prefs(c: Context, key: String): SharedPreferences =
         c.getSharedPreferences(if (key in PRIVATE) "portefeuille" else "lacote", Context.MODE_PRIVATE)

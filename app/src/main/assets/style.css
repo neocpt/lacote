@@ -108,3 +108,5 @@ form.grid{display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:0 16px 8px}
 form.add select.field{flex:0 0 46%;padding:0 8px}
 form.add{flex-wrap:wrap}form.add .btn{flex:1 0 auto}
 .btn{text-align:center}
+.todo{color:var(--accent);font-size:14px}
+#tn-v .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
