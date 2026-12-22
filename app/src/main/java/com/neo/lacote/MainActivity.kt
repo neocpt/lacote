@@ -132,7 +132,7 @@ class MainActivity : Activity() {
         @JavascriptInterface fun tradeRepublic(isin: String, text: String) = runOnUiThread {
             getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("La Cote", text))
             val app = "de.traderepublic.app"
-            val direct = Intent(Intent.ACTION_VIEW, Uri.parse("traderepublic://instrument/" + Uri.encode(isin))).setPackage(app)
+            val direct = Intent(Intent.ACTION_VIEW, Uri.parse("traderepublic://instruments/" + Uri.encode(isin))).setPackage(app)
             val tries = listOfNotNull(if (isin.isEmpty()) null else direct, packageManager.getLaunchIntentForPackage(app), Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$app")))
             tries.any { try { startActivity(it); true } catch (e: Exception) { false } }
         }
