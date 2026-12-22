@@ -7,7 +7,13 @@ http.createServer(async (q, r) => {
     if (u.pathname === '/proxy') {
       const a = u.searchParams.get('url');
       if (!a.startsWith('https://')) throw 0;
-      const x = await fetch(a, { headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36' } });
+      const h = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36' };
+      let extra = '';
+      if (u.searchParams.has('crumb')) {
+        h.cookie = (await fetch('https://fc.yahoo.com/', { headers: h })).headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+        extra = '&crumb=' + encodeURIComponent(await (await fetch('https://query1.finance.yahoo.com/v1/test/getcrumb', { headers: h })).text());
+      }
+      const x = await fetch(a + extra, { headers: h });
       r.writeHead(x.status, { 'content-type': 'text/plain; charset=utf-8' }); return r.end(await x.text());
     }
     const f = path.basename(u.pathname) || 'index.html';

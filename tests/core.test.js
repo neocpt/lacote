@@ -23,3 +23,7 @@ test('mise à jour proposée seulement si plus récente', () => {
   const rel = v => ({ tag_name: v, body: 'x', assets: [{ name: 'lacote.apk', browser_download_url: 'u' }] });
   eq(C.update(rel('v10'), '9').v, 10); eq(C.update(rel('v9'), '9'), null); eq(C.update({ tag_name: 'v10', assets: [] }, '9'), null); eq(C.update({}, '9'), null);
 });
+test('avis traduits', () => {
+  for (const [a, b] of [['Overweight', 'Acheter'], ['Underweight', 'Vendre'], ['Equal-Weight', 'Garder'], ['Market Perform', 'Garder'], ['Underperform', 'Vendre'], ['Outperform', 'Acheter'], ['In-Line', 'Garder'], ['Strong Buy', 'Acheter']]) eq(C.grade(a), b);
+  eq(C.move('Reduce 25.99%').text, 'A réduit de 25,99 %'); eq(C.move('Buy ').dir, 1); eq(C.move('').dir, 0);
+});

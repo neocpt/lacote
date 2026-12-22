@@ -8,6 +8,8 @@ let netId = 0;
 window.onNet = (id, ok, body) => { const w = waiting[id]; delete waiting[id]; if (w) ok ? w[0](body) : w[1](new Error(body)); };
 const get = url => N ? new Promise((ok, ko) => { waiting[++netId] = [ok, ko]; N.fetch(netId, url); })
   : fetch('/proxy?url=' + encodeURIComponent(url)).then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)));
+const getCrumb = url => N ? new Promise((ok, ko) => { waiting[++netId] = [ok, ko]; N.fetchCrumb(netId, url); })
+  : fetch('/proxy?crumb=1&url=' + encodeURIComponent(url)).then(r => r.ok ? r.text() : Promise.reject(new Error('HTTP ' + r.status)));
 const load = (k, d) => { try { const v = N ? N.load(k) : localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } };
 const save = (k, v) => { const s = JSON.stringify(v); try { N ? N.save(k, s) : localStorage.setItem(k, s); } catch { toast('Enregistrement impossible'); } };
 
@@ -256,7 +258,7 @@ const starBtn = s => { const on = watch.some(w => w.s === s); return `<button cl
 window.openSymbol = (s, name) => {
   const n = NAMES[s] || watch.find(w => w.s === s)?.n || name || nameOf(s);
   showSheet({ kind: 'stock', s, n, range: '1d' }, n, `<div id="d-price" class="price"></div><div id="d-chart" class="chart" role="img"></div>
-    <div class="ranges">${RANGES.map(r => `<button class="chip" data-act="range" data-r="${r[0]}">${r[1]}</button>`).join('')}</div><div id="d-facts"></div>
+    <div class="ranges">${RANGES.map(r => `<button class="chip" data-act="range" data-r="${r[0]}">${r[1]}</button>`).join('')}</div><div id="d-buy"></div><div id="d-facts"></div><div id="d-views"></div>
     <h3>Alertes de prix</h3><form class="add" id="alert-form"><input class="field" id="alert-price" inputmode="decimal" autocomplete="off" placeholder="Prix à atteindre" aria-label="Prix à atteindre"><button class="btn">Me prévenir</button></form><div id="d-alerts"></div>
     <h3>Articles</h3><div id="d-news"><p class="note">Chargement…</p></div>`, starBtn(s));
   renderAlerts(); loadRange('1d');
@@ -285,11 +287,72 @@ function drawPrice(q) {
   const span = (label, lo, hi) => lo == null || hi == null || hi <= lo ? '' : `<div class="span"><span class="meta">${label}</span><span class="bar"><i style="left:${Math.max(0, Math.min(100, (q.p - lo) / (hi - lo) * 100)).toFixed(1)}%"></i></span><div><span>${price(lo)}</span><span>${price(hi)}</span></div></div>`;
   const day1 = Q[sheet.s] || (sheet.range === '1d' ? q : null);
   const facts = [['Clôture de la veille', day1 ? price(day1.prev) : ''], ['Volume du jour', q.vol ? q.vol.toLocaleString('fr-FR') : ''], ['Place de cotation', q.ex], ['Code', sheet.s]].filter(f => f[1]);
+  if (/^(EQUITY|ETF|CRYPTOCURRENCY|MUTUALFUND)$/.test(q.type) && !$('d-buy').innerHTML) $('d-buy').innerHTML = '<button class="btn wide" data-act="buy">Acheter sur Trade Republic</button>';
+  if (q.type === 'EQUITY' && !sheet.views) { sheet.views = true; loadViews(q); }
   $('d-facts').innerHTML = span('Plus bas et plus haut du jour', q.lo, q.hi) + span('Plus bas et plus haut sur 1 an', q.lo52, q.hi52)
     + `<dl class="facts">${facts.map(f => `<div><dt>${f[0]}</dt><dd>${esc(f[1])}</dd></div>`).join('')}</dl>`;
 }
+/* ---------- Avis : analystes et grands investisseurs ---------- */
+async function loadViews(q) {
+  const cur = sheet, s = cur.s, us = !/\./.test(s) && q.c === 'USD';
+  $('d-views').innerHTML = '<h3>Avis des analystes</h3><div id="v-banks"><p class="note">Chargement…</p></div><h3>Grands investisseurs</h3><div id="v-pros"><p class="note">'
+    + (us ? 'Chargement…' : "Ils ne déclarent publiquement que leurs actions cotées aux États-Unis.") + '</p></div>';
+  const put = (id, html) => { if (sheet === cur) $(id).innerHTML = html; };
+  getCrumb('https://query1.finance.yahoo.com/v10/finance/quoteSummary/' + encodeURIComponent(s) + '?modules=financialData,recommendationTrend,upgradeDowngradeHistory')
+    .then(t => put('v-banks', banksHtml(JSON.parse(t).quoteSummary.result[0], q)))
+    .catch(e => put('v-banks', `<p class="note">${/404/.test(e.message) ? 'Aucun analyste ne suit cette action.' : 'Avis indisponibles pour le moment.'}</p>`));
+  if (us) get('https://www.dataroma.com/m/stock.php?sym=' + encodeURIComponent(s.replace('-', '.')))
+    .then(t => put('v-pros', prosHtml(t))).catch(() => put('v-pros', '<p class="note">Informations indisponibles pour le moment.</p>'));
+}
+function banksHtml(x, q) {
+  const f = x.financialData || {}, t = x.recommendationTrend?.trend?.find(t => t.period === '0m') || {};
+  const parts = [['Acheter', (t.strongBuy || 0) + (t.buy || 0), 'up'], ['Garder', t.hold || 0, 'mid'], ['Vendre', (t.sell || 0) + (t.strongSell || 0), 'down']], n = parts.reduce((a, p) => a + p[1], 0);
+  const mean = f.targetMeanPrice?.raw, lo = f.targetLowPrice?.raw, hi = f.targetHighPrice?.raw, gap = mean && Core.pct(mean, q.p), u = esc(unit(f.financialCurrency || q.c));
+  // Objectif comparable au cours seulement dans la même devise
+  const same = !f.financialCurrency || f.financialCurrency === q.c;
+  if (!n && !mean) return '<p class="note">Aucun analyste ne suit cette action.</p>';
+  const last = (x.upgradeDowngradeHistory?.history || []).slice(0, 6);
+  return (n ? `<div class="votes" role="img" aria-label="${parts.map(p => p[0] + ' ' + p[1]).join(', ')}">${parts.filter(p => p[1]).map(p => `<i class="${p[2]}" style="flex:${p[1]}"></i>`).join('')}</div>
+    <div class="votes-l">${parts.map(p => `<span><b>${p[1]}</b> ${p[0].toLowerCase()}</span>`).join('')}</div>` : '')
+    + (mean && same ? `<dl class="facts"><div><dt>Objectif de prix moyen</dt><dd>${price(mean)} ${u} <span class="${cls(gap)}">${signed(gap)} %</span></dd></div><div><dt>Du plus prudent au plus optimiste</dt><dd>${price(lo)} à ${price(hi)}</dd></div></dl>` : '')
+    + last.map(h => `<div class="row plain"><span><span class="n">${esc(h.firm)}</span><small>${day(h.epochGradeDate * 1e3, { day: 'numeric', month: 'short', year: 'numeric' })}</small></span><span class="v">${esc(Core.grade(h.toGrade))}${h.currentPriceTarget ? `<span>objectif ${price(h.currentPriceTarget)}</span>` : ''}</span></div>`).join('')
+    + '<p class="note">Source : Yahoo Finance. Les analystes se trompent souvent, à croiser avec tes propres recherches.</p>';
+}
+function prosHtml(html) {
+  const rows = [...new DOMParser().parseFromString(html, 'text/html').querySelectorAll('table#grid tbody tr')].map(r => ({ who: r.querySelector('.firm')?.textContent.trim(), part: r.children[2]?.textContent.trim(), move: Core.move(r.children[3]?.textContent) })).filter(r => r.who);
+  if (!rows.length) return '<p class="note">Aucun grand investisseur suivi ne détient cette action.</p>';
+  return rows.slice(0, 10).map(r => `<div class="row plain"><span><span class="n">${esc(r.who)}</span><small>${esc(r.part.replace('.', ','))} % de son portefeuille</small></span><span class="${cls(r.move.dir)} mv">${esc(r.move.text)}</span></div>`).join('')
+    + `<p class="note">${rows.length > 10 ? `Et ${rows.length - 10} autres. ` : ''}Source : Dataroma, déclarations trimestrielles publiées avec jusqu'à 45 jours de retard.</p>`;
+}
+
+/* ---------- Trade Republic ---------- */
+// Code ISIN trouvé chez Euronext, gardé seulement si Yahoo confirme qu'il désigne la même valeur
+async function findIsin(s, n) {
+  const known = load('isin', {});
+  if (known[s]) return known[s];
+  const seen = new Set();
+  for (const w of [s.split('.')[0], Core.keyword(n)]) {
+    const l = JSON.parse(await get('https://live.euronext.com/en/instrumentSearch/searchJSON?q=' + encodeURIComponent(w)));
+    for (const isin of [...new Set(l.map(x => x.isin).filter(i => /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(i)))].slice(0, 4)) {
+      if (seen.has(isin)) continue;
+      seen.add(isin);
+      const y = JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=8&newsCount=0&q=' + isin));
+      if ((y.quotes || []).some(q => q.symbol === s)) { known[s] = isin; save('isin', known); return isin; }
+    }
+  }
+  return '';
+}
+async function buy(d, b) {
+  const { s, n } = sheet;
+  b.disabled = true; b.textContent = 'Ouverture…';
+  let isin = '';
+  try { if (sheet.q?.type !== 'CRYPTOCURRENCY') isin = await findIsin(s, n); } catch { /* on ouvrira avec le nom */ }
+  b.disabled = false; b.textContent = 'Acheter sur Trade Republic';
+  toast((isin ? 'Code ' + isin : 'Nom') + ' copié : colle-le dans la recherche si besoin');
+  if (N) N.tradeRepublic(isin, isin || Core.keyword(n));
+}
 function drawChart(q, r) {
-  const box = $('d-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 62, T = 28, B = 24, pts = q.pts;
+  const box = $('d-chart'), W = box.clientWidth || 360, H = 240, L = 16, R = 62, T = 48, B = 24, pts = q.pts;
   if (pts.length < 2) { box.innerHTML = '<p class="note">Pas encore assez de cours pour tracer la courbe.</p>'; return; }
   const v = pts.map(p => p[1]).concat(r === '1d' && q.prev ? q.prev : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   // Sur 1 jour, l'axe couvre toute la séance ; ailleurs, les jours fermés sont sautés
@@ -309,11 +372,15 @@ function drawChart(q, r) {
     const x = e.clientX - box.getBoundingClientRect().left;
     let i = 0; for (let j = 1; j < pts.length; j++) if (Math.abs(X(j) - x) < Math.abs(X(i) - x)) i = j;
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(pts[i][1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
-    tip.textContent = `${price(pts[i][1])}, ${full(pts[i][0])}`; tip.hidden = false;
+    // Même référence que le pourcentage du haut : veille, ou début de la période
+    const g = Core.pct(pts[i][1], q.prev ?? pts[0][1]);
+    tip.innerHTML = `${price(pts[i][1])} <b class="${cls(g)}">${signed(g)} %</b><small>${esc(full(pts[i][0]))}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };
-  box.onpointerdown = move; box.onpointermove = move; box.onpointerleave = out; box.onpointercancel = out;
+  box.onpointerdown = move; box.onpointermove = move; box.onpointercancel = out;
+  box.onpointerleave = e => { if (e.pointerType === 'mouse') out(); };
+  box.hideTip = out;
 }
 function openSearch() {
   showSheet({ kind: 'search' }, 'Chercher une valeur', '<input class="field" id="find" type="search" autocomplete="off" placeholder="Nom ou code : Airbus, NVDA, CW8…" aria-label="Nom ou code"><div id="found"></div>');
@@ -367,7 +434,7 @@ function follow(s, n) {
 }
 const ACT = {
   back: goBack, 'check-update': () => checkUpdate(true),
-  install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
+  buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
   open: d => openSymbol(d.s, d.n), range: d => loadRange(d.r),
   follow: d => { follow(d.s, d.n); render(); },
   star: () => { follow(sheet.s, sheet.n); $('sheet-actions').innerHTML = starBtn(sheet.s); },
@@ -389,6 +456,7 @@ const ACT = {
   'del-alert': d => { alerts = alerts.filter(a => a.id !== d.id); save('alerts', alerts); sheet?.kind === 'stock' ? renderAlerts() : render(); },
   'del-feed': d => { conf.feeds = conf.feeds.filter(f => f.id !== d.id); save('conf', conf); openSettings(); }
 };
+document.addEventListener('pointerdown', e => { if (sheet?.kind === 'stock' && !e.target.closest('#d-chart')) $('d-chart').hideTip?.(); });
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]'); if (t) return go(t.dataset.tab);
   const b = e.target.closest('[data-act]'); if (b) { if (b.closest('label')) e.preventDefault(); ACT[b.dataset.act](b.dataset, b); }

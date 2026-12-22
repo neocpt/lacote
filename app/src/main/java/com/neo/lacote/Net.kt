@@ -27,14 +27,45 @@ object Net {
         throw last
     }
 
+    private var cookie = ""
+    private var crumb = ""
+
+    /** Les avis d'analystes de Yahoo demandent un cookie anonyme et son jeton de session. */
+    @Synchronized
+    fun getWithCrumb(address: String): String {
+        require(address.startsWith("https://query1.finance.yahoo.com/")) { "Adresse refusée" }
+        for (attempt in 0..1) {
+            if (crumb.isEmpty()) openSession()
+            try {
+                return once("$address&crumb=" + java.net.URLEncoder.encode(crumb, "UTF-8"), cookie)
+            } catch (e: HttpError) {
+                if (e.code != 401 || attempt == 1) throw e
+                crumb = ""
+            }
+        }
+        throw IllegalStateException()
+    }
+
+    private fun openSession() {
+        val c = URL("https://fc.yahoo.com/").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000
+        c.readTimeout = 10_000
+        c.setRequestProperty("User-Agent", UA)
+        c.responseCode
+        cookie = c.headerFields.filterKeys { it.equals("Set-Cookie", true) }.values.flatten().joinToString("; ") { it.substringBefore(';') }
+        c.disconnect()
+        crumb = once("https://query1.finance.yahoo.com/v1/test/getcrumb", cookie)
+    }
+
     class HttpError(val code: Int) : Exception("HTTP $code")
 
-    private fun once(address: String): String {
+    private fun once(address: String, cookie: String = ""): String {
         val c = URL(address).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
             c.readTimeout = 15_000
             c.setRequestProperty("User-Agent", UA)
+            if (cookie.isNotEmpty()) c.setRequestProperty("Cookie", cookie)
             if (c.responseCode != 200) throw HttpError(c.responseCode)
             val out = java.io.ByteArrayOutputStream()
             c.inputStream.use { input ->
