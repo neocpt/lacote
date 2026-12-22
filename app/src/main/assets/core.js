@@ -168,14 +168,27 @@ const Core = {
     (r.timestamp || []).forEach((t, i) => { if (raw[i] != null) m.set(day(t), raw[i]); });
     return { c: r.meta?.currency || '', pts: [...m], splits: Object.values(r.events?.splits || {}).map(s => [day(s.date), s.numerator / s.denominator]) };
   },
-  // Portefeuille jour par jour. H : historiques par symbole, etf : symbole de comparaison.
+  // Moments écrits "2026-12-22T14:45" (UTC). Un cours de clôture est noté à 23:59.
+  stamp(ms) { return new Date(ms).toISOString().slice(0, 16); },
+  // Cours toutes les 15 min -> [[moment, cours]], datés de la fin de chaque quart d'heure
+  fine(r, now) {
+    const raw = r.indicators?.quote?.[0]?.close || [], m = new Map();
+    (r.timestamp || []).forEach((t, i) => { if (raw[i] != null) m.set(Core.stamp(Math.min(t * 1e3 + 9e5, now)), raw[i]); });
+    return [...m];
+  },
+  // Un cours par jour, puis tous les quarts d'heure à partir du jour "from", puis le cours du moment
+  blend(days, fine, from, now, live) {
+    const old = days.filter(p => !fine?.length || p[0] < from).map(p => [p[0] + 'T23:59', p[1]]).filter(p => p[0] < now), l = old.concat((fine || []).filter(p => p[0] >= from && p[0] < now));
+    const last = live ?? l.at(-1)?.[1]; return last == null ? [] : l.concat([[now, last]]);
+  },
+  // Portefeuille au fil du temps. H : historiques par symbole (voir blend), etf : symbole de comparaison. Avant "from", les opérations sont comptées en fin de journée.
   // v = valeur, cost = prix d'achat de ce qui est détenu, flow = argent mis (+) ou repris (-) ce jour-là, gain = gain total, dividendes et ventes compris
-  curve(tx, keyOf, H, etf) {
-    const dayOf = t => t.d.slice(0, 10), ops = tx.filter(t => { const h = H[keyOf(t)], f = h && Core.fx(h.c).fx; return h?.pts.length && (!f || H[f]?.pts.length); }), keys = [...new Set(ops.map(keyOf))];
+  curve(tx, keyOf, H, etf, from = '9', now = '9') {
+    const dayOf = t => { const s = Core.stamp(Date.parse(t.d)), x = s < from ? s.slice(0, 10) + 'T23:59' : s; return x < now ? x : now; }, ops = tx.filter(t => { const h = H[keyOf(t)], f = h && Core.fx(h.c).fx; return h?.pts.length && (!f || H[f]?.pts.length); }), keys = [...new Set(ops.map(keyOf))];
     if (!ops.length || !H[etf]?.pts.length) return [];
     const first = ops.map(dayOf).sort()[0], byDay = {}, walk = {};
     for (const t of ops) (byDay[dayOf(t)] ||= []).push(t);
-    const days = [...new Set([...Object.keys(byDay), ...[...keys, etf].flatMap(k => H[k].pts.map(p => p[0]))])].filter(d => d >= first).sort();
+    const days = [...new Set([...Object.keys(byDay), ...keys.flatMap(k => H[k].pts.map(p => p[0]))])].filter(d => d >= first).sort();
     // Dernier cours connu ce jour-là (les jours sont lus dans l'ordre)
     const at = (s, d) => { const p = H[s].pts; let i = walk[s] || 0; while (i + 1 < p.length && p[i + 1][0] <= d) i++; walk[s] = i; return p[i][1]; };
     const eur = (s, d) => { const f = Core.fx(H[s].c); return at(s, d) / (f.fx ? at(f.fx, d) : 1) / f.k; };
@@ -188,8 +201,11 @@ const Core = {
       else if (Math.abs(dq) > 1e-6) (gifts[d] ||= []).push([k, dq]);
     }
     const later = (k, d) => ratios.reduce((x, r) => r[0] === k && r[1] > d ? x * r[2] : x, 1);
+    const quoted = Object.fromEntries(keys.map(k => [k, new Set(H[k].pts.map(p => p[0]))]));
     let pos = [], net = 0, div = 0;
-    return days.map(d => {
+    return days.flatMap((d, i) => {
+      // Seulement les moments où une valeur détenue est cotée : sinon la courbe serait plate quand sa bourse est fermée
+      if (!byDay[d] && i && i < days.length - 1 && !pos.some(p => quoted[p.key].has(d))) return [];
       let flow = 0;
       if (byDay[d]) {
         pos = held[d];
@@ -198,7 +214,7 @@ const Core = {
       }
       net += flow;
       const v = pos.reduce((x, p) => x + p.q * later(p.key, d) * eur(p.key, d), 0);
-      return { d, v, cost: pos.reduce((x, p) => x + p.cost, 0), flow, gain: v + div - net, etf: eur(etf, d) };
+      return [{ d, v, cost: pos.reduce((x, p) => x + p.cost, 0), flow, gain: v + div - net, etf: eur(etf, d) }];
     });
   },
   // Même argent, mêmes jours, mais tout dans l'ETF ; une vente y reprend la même part. Gains comptés depuis le jour numéro "from".
