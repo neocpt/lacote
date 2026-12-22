@@ -11,8 +11,9 @@ object Data {
     /** Le portefeuille est dans un fichier à part, exclu des sauvegardes en ligne d'Android. */
     private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias")
 
+    /** Les cours passés, plus lourds, sont à part eux aussi : "lacote" et "portefeuille" sont réécrits chaque minute. */
     fun prefs(c: Context, key: String): SharedPreferences =
-        c.getSharedPreferences(if (key in PRIVATE) "portefeuille" else "lacote", Context.MODE_PRIVATE)
+        c.getSharedPreferences(if (key == "hist") "historique" else if (key in PRIVATE) "portefeuille" else "lacote", Context.MODE_PRIVATE)
 
     fun text(c: Context, key: String): String? = prefs(c, key).getString(key, null)
     fun obj(c: Context, key: String) = try { JSONObject(text(c, key) ?: "{}") } catch (e: Exception) { JSONObject() }

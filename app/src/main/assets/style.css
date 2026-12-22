@@ -110,3 +110,5 @@ form.add{flex-wrap:wrap}form.add .btn{flex:1 0 auto}
 .btn{text-align:center}
 .todo{color:var(--accent);font-size:14px}
 #tn-v .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.keys{display:flex;gap:18px;padding:4px 16px 2px;font-size:13.5px;color:var(--mute)}.keys i{display:inline-block;width:18px;border-top:2.5px solid var(--accent);vertical-align:middle;margin-right:6px}.keys i.alt{border-top:2px dashed var(--mute)}
+.trend b{font-variant-numeric:tabular-nums}

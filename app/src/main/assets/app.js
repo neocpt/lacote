@@ -39,7 +39,7 @@ const SOURCES = [
 ];
 
 let watch = load('watch', []), saved = load('saved', []), alerts = load('alerts', []), read = load('read', []);
-let conf = { off: ['cnbc'], feeds: [], hero: '^FCHI', sort: 'mine', hide: false, remind: true, ...load('conf', {}) };
+let conf = { off: ['cnbc'], feeds: [], hero: '^FCHI', sort: 'mine', hide: false, remind: true, wr: 'all', wm: 'v', ...load('conf', {}) };
 let Q = load('quotes', {}), news = load('news', { t: 0, list: [] });
 let alias = load('alias', {}), todo = [];
 let tx = load('tx', []), symOf = load('symOf', {}), pending = null;
@@ -86,11 +86,12 @@ async function fetchQuotes(symbols) {
   offline = res.some(r => r.status === 'rejected');
   if (res.some(r => r.status === 'fulfilled')) {
     if (!offline) { quoteTime = Date.now(); save('quoteTime', quoteTime); }
-    const keep = new Set([...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols()]);
+    const keep = new Set([...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols(), ETF]);
     save('quotes', Object.fromEntries(Object.entries(Q).filter(([k]) => keep.has(k))));
   }
 }
 /* ---------- Portefeuille ---------- */
+const ETF = 'EUNL.DE'; // iShares Core MSCI World, en euros
 const keyOf = t => t.s || symOf[t.i]?.s || t.i;
 // Positions avec leur valeur en euros au dernier cours connu
 function wallet() {
@@ -106,7 +107,7 @@ const walletSymbols = () => {
   const s = [...new Set(tx.map(keyOf))].filter(k => !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(k));
   return s.concat(s.map(k => Q[k] && Core.fx(Q[k].c).fx).filter(Boolean));
 };
-const allSymbols = () => [...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols()];
+const allSymbols = () => [...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols(), ...(tx.length ? [ETF] : [])];
 // Tout ce dont les widgets et les rappels ont besoin quand l'appli est fermée ("track" en dernier)
 function share() {
   const held = wallet().held.filter(p => Q[p.key]);
@@ -141,11 +142,76 @@ async function loadWallet() { resolveAt = 0; await resolveSymbols(); await fetch
 const euro = (x, sign) => conf.hide ? '•••' : (sign ? signed(x) : nf(x, 2)) + ' €';
 const parts = q => conf.hide ? '•••' : q.toLocaleString('fr-FR', { maximumFractionDigits: 4 }) + (q >= 2 ? ' parts' : ' part');
 const gainHtml = (g, base) => `<span class="${cls(g)}">${euro(g, true)}${base > 0 ? ` (${signed(g / base * 100)} %)` : ''}</span>`;
+/* Courbe du portefeuille : recalculée avec les cours passés, téléchargés une fois par jour */
+const today = () => new Date().toLocaleDateString('sv');
+const noHist = { day: '', first: '', H: {} };
+let hist = load('hist', noHist), histBusy = false, histFail = false, histAt = 0;
+const histNeed = () => [...new Set([...walletSymbols(), ETF, ...Object.values(hist.H).map(h => Core.fx(h.c).fx)])].filter(s => s && !hist.H[s]);
+async function loadHistory() {
+  const first = tx.map(t => t.d.slice(0, 10)).sort()[0];
+  if (!first || histBusy || Date.now() < histAt) return;
+  if (hist.day !== today() || first < hist.first) hist = { day: today(), first, H: {} };
+  if (!histNeed().length) return;
+  const from = Date.parse(hist.first) / 1e3 - 14 * 86400;
+  histBusy = true; histFail = false;
+  for (let l; !histFail && (l = histNeed().slice(0, 5)).length;) await Promise.all(l.map(async s => {
+    try { hist.H[s] = Core.history(JSON.parse(await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?period1=${from}&period2=${Math.ceil(Date.now() / 1e3)}&interval=1d&events=split`)).chart.result[0]); }
+    // Valeur inconnue de Yahoo : laissée de côté. Panne : nouvel essai un peu plus tard.
+    catch (e) { if (/HTTP 4(00|04|22)/.test(e.message)) hist.H[s] = { c: 'EUR', pts: [], splits: [] }; else histFail = true; }
+  }));
+  histBusy = false; histAt = histFail ? Date.now() + 3e4 : 0;
+  if (!histFail && tx.length) save('hist', hist);
+  if (tab === 'wallet' && !sheet) render();
+}
+const PERIODS = [['1m', '1 mois', 1], ['6m', '6 mois', 6], ['1y', '1 an', 12], ['all', 'Tout', 0]];
+function renderCurve() {
+  const box = $('w-curve'), note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
+  loadHistory();
+  if (hist.day !== today() || histNeed().length) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
+  // Dernier point : le cours affiché dans le reste de l'appli
+  const H = Object.fromEntries(Object.entries(hist.H).map(([s, h]) => [s, h.pts.length ? { ...h, pts: [...h.pts.filter(p => p[0] < hist.day), [hist.day, Q[s]?.p ?? h.pts.at(-1)[1]]] } : h]));
+  const all = Core.curve(tx, keyOf, H, ETF);
+  if (all.length < 2) return note(all.length ? 'La courbe commencera demain.' : "Pas d'historique de cours pour tes valeurs.");
+  const since = m => { const d = new Date(); d.setMonth(d.getMonth() - m); return d.toLocaleDateString('sv'); };
+  const periods = PERIODS.filter(p => !p[2] || all[0].d < since(p[2])), cur = periods.find(p => p[0] === conf.wr) || periods.at(-1), versus = conf.wm === 'e';
+  const from = cur[2] ? all.findIndex(r => r.d >= since(cur[2])) : 0, rows = all.slice(from), cmp = Core.versus(all, from), end = cmp.at(-1), gap = end.me - end.etf, over = cur[2] ? ' sur ' + cur[1] : '';
+  const lost = [...new Set(tx.filter(t => !H[keyOf(t)]?.pts.length).map(t => t.n))];
+  const chip = (act, k, on, label) => `<button class="chip" data-act="${act}" data-k="${k}" aria-pressed="${on}">${label}</button>`;
+  box.innerHTML = `<div class="chips">${chip('w-mode', 'v', !versus, 'Valeur')}${chip('w-mode', 'e', versus, 'Face à un ETF Monde')}</div>
+    <p class="trend">${versus ? (Math.abs(gap) < 1 ? `Tu fais comme un ETF Monde${over}.` : `Tu es ${conf.hide ? '' : `<b class="${cls(gap)}">${nf(Math.abs(gap), 2)} €</b> `}${gap > 0 ? 'devant' : 'derrière'} un ETF Monde${over}.`) : `Gain total${over} : <b>${euro(end.me, true)}</b>`}</p>
+    <div class="chart" id="w-chart" role="img"></div>
+    <div class="keys"><span><i></i>${versus ? 'Mon gain' : 'Mon portefeuille'}</span><span><i class="alt"></i>${versus ? "Gain avec l'ETF" : "Prix d'achat"}</span></div>
+    ${periods.length > 1 ? `<div class="chips">${periods.map(p => chip('w-period', p[0], p === cur, p[1])).join('')}</div>` : ''}
+    <p class="note">${versus ? "Comme si tu avais mis le même argent, les mêmes jours, dans l'ETF iShares Core MSCI World (sans frais d'achat)." : 'Le gain total compte aussi tes ventes et tes dividendes.'}${lost.length ? ` Pas dans la courbe, faute d'historique : ${esc(lost.join(', '))}.` : ''}</p>`;
+  drawCurve(rows.map((r, i) => versus ? [r.d, cmp[i].me, cmp[i].etf] : [r.d, r.v, r.cost]), versus);
+}
+// pts : [jour, ma courbe, courbe de comparaison]
+function drawCurve(pts, versus) {
+  const box = $('w-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2]]), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
+  const X = i => L + (W - L - R) * i / (pts.length - 1), Y = x => T + (H - T - B) * (1 - (x - lo) / k), eu = x => conf.hide ? '•••' : (versus ? signed(x, k < 10 ? 2 : 0) : nf(x, k < 10 ? 2 : 0)) + ' €';
+  const line = n => pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[n]).toFixed(1)).join('');
+  const long = Date.parse(pts.at(-1)[0]) - Date.parse(pts[0][0]) > 200 * 864e5, when = d => day(Date.parse(d), long ? { month: 'short', year: 'numeric' } : undefined);
+  box.setAttribute('aria-label', conf.hide ? 'Courbe du portefeuille' : `Courbe du portefeuille, de ${eu(pts[0][1])} à ${eu(pts.at(-1)[1])}`);
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${(hi > lo ? [lo, (lo + hi) / 2, hi] : [lo]).map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${eu(g)}</text>`).join('')}
+    <path stroke="var(--mute)" stroke-width="1.6" stroke-dasharray="5 4" d="${line(2)}"/><path stroke="var(--accent)" stroke-width="2.2" d="${line(1)}"/>
+    <text x="${L}" y="${H - 5}">${esc(when(pts[0][0]))}</text><text x="${W - R}" y="${H - 5}" text-anchor="end">${esc(when(pts.at(-1)[0]))}</text><g></g></svg><div class="tip" hidden></div>`;
+  const tip = box.querySelector('.tip'), cross = box.querySelector('g');
+  const move = e => {
+    const i = Math.max(0, Math.min(pts.length - 1, Math.round((e.clientX - box.getBoundingClientRect().left - L) / (W - L - R) * (pts.length - 1)))), p = pts[i];
+    cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(p[1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
+    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : "Prix d'achat"} : ${euro(p[2], versus)}</small><small>${esc(day(Date.parse(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }))}</small>`; tip.hidden = false;
+    tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
+  };
+  const out = () => { cross.innerHTML = ''; tip.hidden = true; };
+  box.onpointerdown = move; box.onpointermove = move; box.onpointercancel = out;
+  box.onpointerleave = e => { if (e.pointerType === 'mouse') out(); };
+  box.hideTip = out;
+}
 function renderWallet() {
   const w = wallet(), both = w.held.filter(p => p.src.has('me') && p.src.size > 1), top = notifTop();
   if (!w.held.length) {
     $('tab-wallet').innerHTML = `${top}<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
-      <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div>`;
+      <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div><button class="more" data-act="pick">Restaurer une sauvegarde</button>`;
     return;
   }
   $('tab-wallet').innerHTML = `${top}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
@@ -154,6 +220,7 @@ function renderWallet() {
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
       ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
       <button class="ic" data-act="hide" aria-pressed="${conf.hide}" aria-label="Masquer les montants"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>${conf.hide ? '<path d="M4 20L20 4"/>' : '<circle cx="12" cy="12" r="2.8"/>'}</svg></button></div>
+    <h3>Évolution</h3><div id="w-curve"></div>
     <h3>Mes positions</h3>` + w.held.map(p => {
       const share = p.value == null || !w.value ? 0 : p.value / w.value * 100;
       return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small></span>
@@ -163,6 +230,7 @@ function renderWallet() {
     + (both.length ? `<p class="note">Attention : ${esc(both.map(p => p.n).join(', '))} vient de Trade Republic et de tes notes à la main. Supprime tes notes pour ne pas compter deux fois.</p>` : '')
     + `<div class="two"><button class="btn" data-act="import">Mettre à jour</button><button class="btn soft" data-act="search">Noter un achat</button></div>
       <p class="note">Valeur estimée avec les cours Yahoo, un peu différente de celle de Trade Republic. Le portefeuille reste sur ce téléphone.</p>`;
+  renderCurve();
 }
 /* ---------- Achats et ventes lus dans les notifications ---------- */
 const listening = () => !!N && N.listening();
@@ -221,9 +289,25 @@ function openImport() {
     <button class="btn wide" data-act="tr-export">Ouvrir Trade Republic</button><button class="btn wide soft" data-act="pick">J'ai déjà le fichier</button>
     <p class="note" style="padding-top:14px">${last ? `Dernier import le ${day(last, { day: 'numeric', month: 'long' })}. ` : ''}${listening() ? 'Tes nouveaux achats et ventes sont lus dans les notifications. Refais un import de temps en temps pour corriger les oublis.' : "Trade Republic ne permet pas de lien automatique : refais l'import après un achat ou une vente."} Rien n'est compté deux fois. Ton IBAN et tes paiements par carte ne sont pas gardés.</p>`);
 }
+/* ---------- Sauvegarde ---------- */
+const backupData = () => ({ watch, alerts, saved, tx, conf, symOf, alias, txTime: load('txTime', 0) });
+function saveBackup() {
+  const text = JSON.stringify({ app: 'La Cote', v: 1, t: Date.now(), data: backupData() }), name = `la-cote-${today()}.json`;
+  if (N) return N.saveFile(name, text);
+  const a = document.createElement('a'); a.href = 'data:application/json;charset=utf-8,' + encodeURIComponent(text); a.download = name; a.click(); onSaved();
+}
+window.onSaved = () => { save('backupTime', Date.now()); toast('Sauvegarde enregistrée'); if (sheet?.kind === 'settings') openSettings(); };
+function askRestore(b) {
+  const d = b.data, line = (n, one, many) => `<div class="opt"><span>${n > 1 ? many : one}</span><b>${n}</b></div>`;
+  showSheet({ kind: 'restore', b }, 'Restaurer', `<p class="trend">Sauvegarde du <b>${day(b.t, { day: 'numeric', month: 'long', year: 'numeric' })}</b> à ${hm(b.t)}.</p>
+    ${line(d.tx.length, 'Opération du portefeuille', 'Opérations du portefeuille')}${line(d.watch.length, 'Valeur suivie', 'Valeurs suivies')}${line(d.alerts.length, 'Alerte', 'Alertes')}${line(d.saved.length, 'Article gardé', 'Articles gardés')}
+    <p class="note" style="padding-top:12px">${tx.length || watch.length || alerts.length || saved.length ? `Elle remplacera ce qui est dans l'appli aujourd'hui : ${tx.length} opération${tx.length > 1 ? 's' : ''}, ${watch.length} valeur${watch.length > 1 ? 's' : ''} suivie${watch.length > 1 ? 's' : ''}, ${alerts.length} alerte${alerts.length > 1 ? 's' : ''}, ${saved.length} article${saved.length > 1 ? 's' : ''}.` : 'Tes réglages seront repris aussi.'}</p>
+    <button class="btn wide" data-act="restore-ok">Restaurer</button><button class="btn wide soft" data-act="back">Annuler</button>`);
+}
 window.onFile = text => {
+  const b = Core.backup(text); if (b) return askRestore(b);
   const l = Core.tradeRepublic(text);
-  if (!l) return toast("Ce fichier n'est pas l'export CSV de Trade Republic");
+  if (!l) return toast("Ce fichier n'est ni l'export CSV de Trade Republic, ni une sauvegarde de La Cote");
   const known = new Set(tx.map(t => t.id)), fresh = l.filter(t => !known.has(t.id));
   if (!fresh.length) return toast(l.length ? 'Ton portefeuille est déjà à jour' : 'Aucun achat trouvé dans ce fichier');
   pending = fresh; pending.file = l;
@@ -593,6 +677,8 @@ function openSettings() {
     <h3>Widgets</h3><div class="chips wrap">${[['index', 'Indice du jour'], ['list', 'Mes valeurs'], ['wallet', 'Mon portefeuille']].map(w => `<button class="chip" data-act="widget" data-k="${w[0]}">${w[1]}</button>`).join('')}</div>
     <p class="note">Le widget du portefeuille affiche tes montants sur l'écran d'accueil. L'œil de l'onglet Portefeuille les masque aussi là.</p>
     ${tx.length ? '<h3>Portefeuille</h3><div class="opt"><span>Effacer toutes les opérations</span><button class="link" data-act="wipe-ask">Effacer</button></div>' : ''}
+    <h3>Sauvegarde</h3><p class="note">${load('backupTime', 0) ? `Dernière sauvegarde le ${day(load('backupTime', 0), { day: 'numeric', month: 'long' })}.` : 'Aucune sauvegarde pour le moment.'} Le fichier contient ton portefeuille, ton suivi, tes alertes, tes articles et tes réglages. Range-le dans un endroit privé, par exemple ton Drive.</p>
+    <div class="two"><button class="btn" data-act="backup">Sauvegarder</button><button class="btn soft" data-act="pick">Restaurer</button></div>
     <h3>Application</h3><div class="opt"><span>Version ${N ? esc(N.version()) : 'd\'essai'}</span><button class="link" data-act="check-update">Chercher une mise à jour</button></div>`);
 }
 
@@ -624,6 +710,15 @@ const ACT = {
   back: goBack, 'check-update': () => checkUpdate(true),
   nothing: () => toast('Aucun cours trouvé pour cette valeur'),
   hide: () => { conf.hide = !conf.hide; save('conf', conf); share(); renderWallet(); },
+  'w-mode': d => { conf.wm = d.k; save('conf', conf); renderCurve(); }, 'w-period': d => { conf.wr = d.k; save('conf', conf); renderCurve(); },
+  backup: saveBackup,
+  'restore-ok': () => {
+    const d = sheet.b.data;
+    ({ watch, alerts, saved, tx, symOf, alias } = d); conf = { ...conf, ...d.conf };
+    for (const k of ['watch', 'alerts', 'saved', 'tx', 'symOf', 'alias', 'conf', 'txTime']) save(k, k === 'conf' ? conf : d[k]);
+    mine.t = 0; news.t = 0; takeTrades(); share(); goBack(); go(tx.length ? 'wallet' : 'watch'); toast('Sauvegarde restaurée'); loadWallet(); refresh();
+    if (N && (alerts.length || conf.remind)) N.askNotif();
+  },
   import: openImport, 'tr-export': () => N && N.tradeRepublicExport(),
   pick: () => { if (N) return N.pickFile(); const i = document.createElement('input'); i.type = 'file'; i.onchange = () => i.files[0]?.text().then(onFile); i.click(); },
   'import-ok': (d, b) => {
@@ -638,7 +733,7 @@ const ACT = {
   ignore: d => { dropTrade(d.id); takeTrades(); goBack(); render(); },
   'del-tx': d => { tx = tx.filter(t => t.id !== d.id); save('tx', tx); share(); renderPosition(); },
   'wipe-ask': (d, b) => { b.dataset.act = 'wipe'; b.textContent = 'Confirmer : tout effacer'; },
-  wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; save('tx', tx); save('txTime', 0); share(); toast('Portefeuille effacé'); openSettings(); },
+  wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; save('tx', tx); save('txTime', 0); hist = noHist; save('hist', hist); share(); toast('Portefeuille effacé'); openSettings(); },
   widget: d => N ? N.addWidget(d.k) : toast('Disponible sur le téléphone'),
   'all-banks': (d, b) => { $('v-banks').querySelectorAll('.row[hidden]').forEach(r => r.hidden = false); b.remove(); },
   buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
@@ -663,7 +758,7 @@ const ACT = {
   'del-alert': d => { alerts = alerts.filter(a => a.id !== d.id); save('alerts', alerts); sheet?.kind === 'stock' ? renderAlerts() : render(); },
   'del-feed': d => { conf.feeds = conf.feeds.filter(f => f.id !== d.id); save('conf', conf); openSettings(); }
 };
-document.addEventListener('pointerdown', e => { if (sheet?.kind === 'stock' && !e.target.closest('#d-chart')) $('d-chart').hideTip?.(); });
+document.addEventListener('pointerdown', e => { if (!e.target.closest('.chart')) document.querySelectorAll('.chart').forEach(c => c.hideTip?.()); });
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]'); if (t) return go(t.dataset.tab);
   const b = e.target.closest('[data-act]'); if (b) { if (b.closest('label')) e.preventDefault(); ACT[b.dataset.act](b.dataset, b); }
@@ -739,6 +834,6 @@ window.onFired = () => { if (sheet?.kind === 'stock') renderAlerts(); else if (!
 const tick = async () => { if (document.hidden) return; await refresh(); if (sheet?.kind === 'stock' && sheet.range === '1d' && $('d-chart').querySelector('.tip')?.hidden !== false) loadRange('1d', true); };
 setInterval(tick, 6e4);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - quoteTime > 3e4) tick(); if (!document.hidden) { checkUpdate(); takeTrades(); if (sheet?.kind === 'listen') openListen(); else if (!sheet && tab === 'wallet') render(); } });
-addEventListener('resize', () => { if (sheet?.q && $('d-chart')) drawChart(sheet.q, sheet.range); });
+addEventListener('resize', () => { if (sheet?.q && $('d-chart')) drawChart(sheet.q, sheet.range); else if (!sheet && tab === 'wallet') render(); });
 go('markets'); refresh(); checkUpdate();
 if (N) N.ready();
