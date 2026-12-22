@@ -103,7 +103,7 @@ test("comparaison à l'ETF", () => {
   near(v[1].etf, 10); near(v[1].me, 0); near(v[2].me, 100); near(v[2].etf, 10); near(v[3].etf, 15.5);
   v = C.versus(C.curve([T(1, 'A', 10, -100)], K, h, 'W'), 1); near(v[0].me, 0); near(v[0].etf, 0); near(v[2].me, 100); near(v[2].etf, 10);
   // Tout vendu : le gain de l'ETF ne bouge plus
-  v = C.versus(C.curve([T(1, 'A', 10, -100), T(2, 'A', -10, 100)], K, h, 'W'), 0); eq(v.length, 3); near(v[1].etf, 10); near(v[2].etf, 10); near(v[2].me, 0);
+  v = C.versus(C.curve([T(1, 'A', 10, -100), T(2, 'A', -10, 100)], K, h, 'W'), 0); eq(v.length, 4); near(v[1].etf, 10); near(v[3].etf, 10); near(v[3].me, 0);
   // Portefeuille égal à l'ETF : aucun écart
   v = C.versus(C.curve([T(1, 'W', 1, -100), T(3, 'W', 2, -220), T(4, 'W', -1, 121)], K, h, 'W'), 0); for (const x of v) near(x.me, x.etf);
 });
@@ -120,12 +120,12 @@ test("courbe au quart d'heure : un achat récent suit le cours", () => {
   const A = C.blend(day, p([['14:45', 11], ['15:00', 13], ['15:15', 12], ['15:30', 15]]), '2026-01-02', now, 16);
   eq(A.map(x => x[1]).join(), '9,10,11,13,12,15,16'); eq(A.at(-1)[0], now);
   eq(C.blend(day, [], '2026-01-02', now, null).map(x => x[1]).join(), '9,10,10'); eq(C.blend([], [], 'x', now, null).length, 0);
-  // Bourse de l'ETF ouverte plus tôt : pas de points plats pour une action américaine
+  // Bourse de l'ETF ouverte plus tôt : pas de points plats pour une action américaine (own), mais l'ETF bouge bien
   const h = { A: { c: 'EUR', pts: A, splits: [] }, W: { c: 'EUR', pts: C.blend(day, p([['09:00', 1], ['10:00', 2], ['15:00', 4]]), '2026-01-02', now, 4), splits: [] } };
   const buy = d => ({ id: d, d, s: 'A', n: 'A', i: '', src: 'tn', k: 't', q: 2, cash: -22 });
   let r = C.curve([buy('2026-01-02T14:50:00.000Z')], K, h, 'W', '2026-01-02', now);
   eq(r.map(x => x.v).join(), '22,26,24,30,32'); near(r.at(-1).gain, 10);
-  r = C.curve([buy('2026-01-01T12:00:00Z')], K, h, 'W', '2026-01-02', now); eq(r.map(x => x.v).join(), '20,22,26,24,30,32'); eq(r[0].d, '2026-01-01T23:59');
+  r = C.curve([buy('2026-01-01T12:00:00Z')], K, h, 'W', '2026-01-02', now); eq(r.filter(x => x.own).map(x => x.v).join(), '20,22,26,24,30,32'); eq(r[0].d, '2026-01-01T23:59'); eq(r.map(x => x.etf).join(), '10,1,2,2,4,4,4,4');
   r = C.curve([buy('2026-01-02T18:00:00Z')], K, h, 'W', '2026-01-02', now); eq(r.length, 1); eq(r[0].d, now);
   eq(C.fine({ timestamp: [0, 900, 1800], indicators: { quote: [{ close: [1, null, 3] }] } }, 2e6).map(x => x.join('=')).join(), '1970-01-01T00:15=1,1970-01-01T00:33=3');
 });
