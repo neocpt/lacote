@@ -86,7 +86,7 @@ test('valeur citée et import qui remplace les notifications', () => {
 test('fichier avec points-virgules et devises', () => {
   eq(C.csv('a;b\r\n1;"x;y"\r\n')[0].b, 'x;y'); eq(C.fx('GBp').k, 100); eq(C.fx('EUR').fx, ''); eq(C.fx('USD').fx, 'EURUSD=X');
 });
-const near = (a, b, m) => eq(Math.abs(a - b) < 1e-6, true, `${m || ''} ${a} au lieu de ${b}`), H = (c, ...p) => ({ c, pts: p.map((x, i) => ['2026-01-0' + (i + 1), x]), splits: [] });
+const near = (a, b, m) => eq(Math.abs(a - b) < 1e-6, true, `${m || ''} ${a} au lieu de ${b}`), H = (c, ...p) => ({ c, pts: p.map((x, i) => [`2026-01-0${i + 1}T23:59`, x]), splits: [] });
 const T = (d, s, q, cash, k = 't') => ({ id: d + s + q + k, d: `2026-01-0${d}T10:00:00Z`, s, n: s, i: '', src: 'tr', k, q, cash }), K = t => t.s;
 test('courbe : achat, vente, dividende et devise', () => {
   const h = { A: H('EUR', 10, 12, 12, 15), U: H('USD', 20, 20, 22, 22), 'EURUSD=X': H('USD', 2, 2, 2, 1), W: H('EUR', 100, 100, 110, 110) };
@@ -103,7 +103,7 @@ test("comparaison à l'ETF", () => {
   near(v[1].etf, 10); near(v[1].me, 0); near(v[2].me, 100); near(v[2].etf, 10); near(v[3].etf, 15.5);
   v = C.versus(C.curve([T(1, 'A', 10, -100)], K, h, 'W'), 1); near(v[0].me, 0); near(v[0].etf, 0); near(v[2].me, 100); near(v[2].etf, 10);
   // Tout vendu : le gain de l'ETF ne bouge plus
-  v = C.versus(C.curve([T(1, 'A', 10, -100), T(2, 'A', -10, 100)], K, h, 'W'), 0); near(v[1].etf, 10); near(v[3].etf, 10); near(v[3].me, 0);
+  v = C.versus(C.curve([T(1, 'A', 10, -100), T(2, 'A', -10, 100)], K, h, 'W'), 0); eq(v.length, 3); near(v[1].etf, 10); near(v[2].etf, 10); near(v[2].me, 0);
   // Portefeuille égal à l'ETF : aucun écart
   v = C.versus(C.curve([T(1, 'W', 1, -100), T(3, 'W', 2, -220), T(4, 'W', -1, 121)], K, h, 'W'), 0); for (const x of v) near(x.me, x.etf);
 });
@@ -114,6 +114,20 @@ test('courbe : split et transfert de titres', () => {
   eq(r.map(x => x.v).join(), '200,200,200,220'); near(r[3].gain, 20); eq(r[3].flow, 0);
   r = C.curve([T(1, 'A', 2, -20), T(2, 'A', 3, 0, 'c')], K, { A: H('EUR', 10, 10, 10, 11), W: h.W }, 'W');
   eq(r.map(x => x.v).join(), '20,50,50,55'); near(r[2].gain, 0); near(r[3].gain, 5);
+});
+test("courbe au quart d'heure : un achat récent suit le cours", () => {
+  const p = l => l.map(([h, x]) => ['2026-01-02T' + h, x]), day = [['2025-12-31', 9], ['2026-01-01', 10], ['2026-01-02', 99]], now = '2026-01-02T16:00';
+  const A = C.blend(day, p([['14:45', 11], ['15:00', 13], ['15:15', 12], ['15:30', 15]]), '2026-01-02', now, 16);
+  eq(A.map(x => x[1]).join(), '9,10,11,13,12,15,16'); eq(A.at(-1)[0], now);
+  eq(C.blend(day, [], '2026-01-02', now, null).map(x => x[1]).join(), '9,10,10'); eq(C.blend([], [], 'x', now, null).length, 0);
+  // Bourse de l'ETF ouverte plus tôt : pas de points plats pour une action américaine
+  const h = { A: { c: 'EUR', pts: A, splits: [] }, W: { c: 'EUR', pts: C.blend(day, p([['09:00', 1], ['10:00', 2], ['15:00', 4]]), '2026-01-02', now, 4), splits: [] } };
+  const buy = d => ({ id: d, d, s: 'A', n: 'A', i: '', src: 'tn', k: 't', q: 2, cash: -22 });
+  let r = C.curve([buy('2026-01-02T14:50:00.000Z')], K, h, 'W', '2026-01-02', now);
+  eq(r.map(x => x.v).join(), '22,26,24,30,32'); near(r.at(-1).gain, 10);
+  r = C.curve([buy('2026-01-01T12:00:00Z')], K, h, 'W', '2026-01-02', now); eq(r.map(x => x.v).join(), '20,22,26,24,30,32'); eq(r[0].d, '2026-01-01T23:59');
+  r = C.curve([buy('2026-01-02T18:00:00Z')], K, h, 'W', '2026-01-02', now); eq(r.length, 1); eq(r[0].d, now);
+  eq(C.fine({ timestamp: [0, 900, 1800], indicators: { quote: [{ close: [1, null, 3] }] } }, 2e6).map(x => x.join('=')).join(), '1970-01-01T00:15=1,1970-01-01T00:33=3');
 });
 test('historique Yahoo daté au bon jour', () => {
   const s = x => Date.parse(x) / 1e3, h = C.history({ meta: { currency: 'USD', gmtoffset: 0 }, timestamp: [s('2026-06-07T23:00:00Z'), s('2026-12-22T00:00:00Z'), s('2026-12-23T00:00:00Z')], indicators: { quote: [{ close: [1, 2, null] }] }, events: { splits: { a: { date: s('2026-12-22T14:30:00Z'), numerator: 10, denominator: 1 } } } });

@@ -151,7 +151,7 @@ async function loadHistory() {
   const first = tx.map(t => t.d.slice(0, 10)).sort()[0];
   if (!first || histBusy || Date.now() < histAt) return;
   if (hist.day !== today() || first < hist.first) hist = { day: today(), first, H: {} };
-  if (!histNeed().length) return;
+  if (!histNeed().length) return loadFine();
   const from = Date.parse(hist.first) / 1e3 - 14 * 86400;
   histBusy = true; histFail = false;
   for (let l; !histFail && (l = histNeed().slice(0, 5)).length;) await Promise.all(l.map(async s => {
@@ -159,22 +159,44 @@ async function loadHistory() {
     // Valeur inconnue de Yahoo : laissée de côté. Panne : nouvel essai un peu plus tard.
     catch (e) { if (/HTTP 4(00|04|22)/.test(e.message)) hist.H[s] = { c: 'EUR', pts: [], splits: [] }; else histFail = true; }
   }));
+  if (!histFail) loadFine();
   histBusy = false; histAt = histFail ? Date.now() + 3e4 : 0;
   if (!histFail && tx.length) save('hist', hist);
   if (tab === 'wallet' && !sheet) render();
 }
-const PERIODS = [['1m', '1 mois', 1], ['6m', '6 mois', 6], ['1y', '1 an', 12], ['all', 'Tout', 0]];
+// Dernier mois : un cours tous les quarts d'heure
+const FINE = 31, fineFrom = () => Core.stamp(Date.now() - FINE * 864e5).slice(0, 10);
+let fine = { t: 0, H: {} }, fineBusy = false, fineFail = false, fineAt = 0;
+async function loadFine() {
+  const from = fineFrom(), keys = [...new Set([...wallet().held.map(p => p.key), ...tx.filter(t => t.d >= from).map(keyOf)])].filter(k => hist.H[k]?.pts.length);
+  const syms = [...new Set([...keys, ETF, ...keys.map(k => Core.fx(hist.H[k].c).fx)])].filter(Boolean);
+  if (fineBusy || Date.now() < fineAt || (Date.now() - fine.t < 9e5 && syms.every(s => fine.H[s]))) return;
+  fineBusy = true; fineFail = false;
+  const H = {}, start = Math.floor(Date.now() / 1e3) - (FINE + 1) * 86400;
+  for (let i = 0; i < syms.length && !fineFail; i += 5) await Promise.all(syms.slice(i, i + 5).map(async s => {
+    try { H[s] = Core.fine(JSON.parse(await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(s)}?period1=${start}&period2=${Math.ceil(Date.now() / 1e3)}&interval=15m`)).chart.result[0], Date.now()); }
+    catch (e) { if (/HTTP 4(00|04|22)/.test(e.message)) H[s] = []; else fineFail = true; }
+  }));
+  fineBusy = false;
+  if (fineFail) fineAt = Date.now() + 3e4; else fine = { t: Date.now(), H };
+  if (tab === 'wallet' && !sheet) renderCurve();
+}
+// Code, bouton, texte, nombre de jours
+const PERIODS = [['1d', '1 j', '1 jour', 1], ['1w', '1 sem.', '1 semaine', 7], ['1m', '1 mois', '1 mois', 30], ['6m', '6 mois', '6 mois', 182], ['1y', '1 an', '1 an', 365], ['all', 'Tout', '', 0]];
 function renderCurve() {
   const box = $('w-curve'), note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
   loadHistory();
   if (hist.day !== today() || histNeed().length) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
   // Dernier point : le cours affiché dans le reste de l'appli
-  const H = Object.fromEntries(Object.entries(hist.H).map(([s, h]) => [s, h.pts.length ? { ...h, pts: [...h.pts.filter(p => p[0] < hist.day), [hist.day, Q[s]?.p ?? h.pts.at(-1)[1]]] } : h]));
-  const all = Core.curve(tx, keyOf, H, ETF);
-  if (all.length < 2) return note(all.length ? 'La courbe commencera demain.' : "Pas d'historique de cours pour tes valeurs.");
-  const since = m => { const d = new Date(); d.setMonth(d.getMonth() - m); return d.toLocaleDateString('sv'); };
-  const periods = PERIODS.filter(p => !p[2] || all[0].d < since(p[2])), cur = periods.find(p => p[0] === conf.wr) || periods.at(-1), versus = conf.wm === 'e';
-  const from = cur[2] ? all.findIndex(r => r.d >= since(cur[2])) : 0, rows = all.slice(from), cmp = Core.versus(all, from), end = cmp.at(-1), gap = end.me - end.etf, over = cur[2] ? ' sur ' + cur[1] : '';
+  const now = Core.stamp(Date.now()), start = fineFrom(), H = Object.fromEntries(Object.entries(hist.H).map(([s, h]) => [s, h.pts.length ? { ...h, pts: Core.blend(h.pts, fine.H[s], start, now, Q[s]?.p) } : h]));
+  const all = Core.curve(tx, keyOf, H, ETF, start, now);
+  if (all.length < 2) return note(all.length ? 'La courbe commencera avec les prochains cours.' : "Pas d'historique de cours pour tes valeurs.");
+  // Point de départ : le dernier cours avant la période. "1 jour" part de la clôture précédant la dernière séance, comme « Aujourd'hui ».
+  const begin = p => { if (!p[3]) return 0; const c = p[3] === 1 ? all.at(-2).d.slice(0, 10) : Core.stamp(Date.now() - p[3] * 864e5); return all.findLastIndex(r => r.d < c); };
+  const periods = PERIODS.filter(p => begin(p) >= 0), cur = periods.find(p => p[0] === conf.wr) || periods.at(-1), versus = conf.wm === 'e';
+  const from = begin(cur), rows = all.slice(from), close = rows[0].d.slice(0, 10) >= start || cur[3] && cur[3] <= 30;
+  if (close && !fine.t && !fineFail) return note('Chargement de la courbe…');
+  const cmp = Core.versus(all, from), end = cmp.at(-1), gap = end.me - end.etf, over = cur[2] ? ' sur ' + cur[2] : '';
   const lost = [...new Set(tx.filter(t => !H[keyOf(t)]?.pts.length).map(t => t.n))];
   const chip = (act, k, on, label) => `<button class="chip" data-act="${act}" data-k="${k}" aria-pressed="${on}">${label}</button>`;
   box.innerHTML = `<div class="chips">${chip('w-mode', 'v', !versus, 'Valeur')}${chip('w-mode', 'e', versus, 'Face à un ETF Monde')}</div>
@@ -183,14 +205,16 @@ function renderCurve() {
     <div class="keys"><span><i></i>${versus ? 'Mon gain' : 'Mon portefeuille'}</span><span><i class="alt"></i>${versus ? "Gain avec l'ETF" : "Prix d'achat"}</span></div>
     ${periods.length > 1 ? `<div class="chips">${periods.map(p => chip('w-period', p[0], p === cur, p[1])).join('')}</div>` : ''}
     <p class="note">${versus ? "Comme si tu avais mis le même argent, les mêmes jours, dans l'ETF iShares Core MSCI World (sans frais d'achat)." : 'Le gain total compte aussi tes ventes et tes dividendes.'}${lost.length ? ` Pas dans la courbe, faute d'historique : ${esc(lost.join(', '))}.` : ''}</p>`;
-  drawCurve(rows.map((r, i) => versus ? [r.d, cmp[i].me, cmp[i].etf] : [r.d, r.v, r.cost]), versus);
+  // Sur une longue période, un point par jour suffit
+  drawCurve(rows.map((r, i) => versus ? [r.d, cmp[i].me, cmp[i].etf] : [r.d, r.v, r.cost]).filter((p, i) => close || !i || i === rows.length - 1 || rows[i + 1].d.slice(0, 10) !== p[0].slice(0, 10)), versus, cur[3] === 1);
 }
-// pts : [jour, ma courbe, courbe de comparaison]
-function drawCurve(pts, versus) {
+// pts : [moment, ma courbe, courbe de comparaison]
+function drawCurve(pts, versus, oneDay) {
   const box = $('w-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2]]), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   const X = i => L + (W - L - R) * i / (pts.length - 1), Y = x => T + (H - T - B) * (1 - (x - lo) / k), eu = x => conf.hide ? '•••' : (versus ? signed(x, k < 10 ? 2 : 0) : nf(x, k < 10 ? 2 : 0)) + ' €';
   const line = n => pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[n]).toFixed(1)).join('');
-  const long = Date.parse(pts.at(-1)[0]) - Date.parse(pts[0][0]) > 200 * 864e5, when = d => day(Date.parse(d), long ? { month: 'short', year: 'numeric' } : undefined);
+  const ms = d => Date.parse(d.endsWith('T23:59') ? d.slice(0, 10) + 'T12:00Z' : d + 'Z'), long = ms(pts.at(-1)[0]) - ms(pts[0][0]) > 200 * 864e5;
+  const same = oneDay || day(ms(pts[0][0])) === day(ms(pts.at(-1)[0])), when = d => same && !d.endsWith('T23:59') ? hm(ms(d)) : day(ms(d), long ? { month: 'short', year: 'numeric' } : undefined);
   box.setAttribute('aria-label', conf.hide ? 'Courbe du portefeuille' : `Courbe du portefeuille, de ${eu(pts[0][1])} à ${eu(pts.at(-1)[1])}`);
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${(hi > lo ? [lo, (lo + hi) / 2, hi] : [lo]).map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${eu(g)}</text>`).join('')}
     <path stroke="var(--mute)" stroke-width="1.6" stroke-dasharray="5 4" d="${line(2)}"/><path stroke="var(--accent)" stroke-width="2.2" d="${line(1)}"/>
@@ -199,7 +223,7 @@ function drawCurve(pts, versus) {
   const move = e => {
     const i = Math.max(0, Math.min(pts.length - 1, Math.round((e.clientX - box.getBoundingClientRect().left - L) / (W - L - R) * (pts.length - 1)))), p = pts[i];
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(p[1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
-    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : "Prix d'achat"} : ${euro(p[2], versus)}</small><small>${esc(day(Date.parse(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }))}</small>`; tip.hidden = false;
+    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : "Prix d'achat"} : ${euro(p[2], versus)}</small><small>${esc(day(ms(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }) + (p[0] >= fineFrom() && !p[0].endsWith('T23:59') ? ' à ' + hm(ms(p[0])) : ''))}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };
