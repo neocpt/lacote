@@ -112,7 +112,7 @@ const walletSymbols = () => {
   const s = [...new Set(tx.map(keyOf))].filter(k => !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(k));
   return s.concat(s.map(k => Q[k] && Core.fx(Q[k].c).fx).filter(Boolean));
 };
-const allSymbols = () => [...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols(), ...(tx.length ? [ETF] : [])];
+const allSymbols = () => [...(who === 'bot' ? botSymbols() : []), ...Object.keys(NAMES), ...watch.map(w => w.s), ...alerts.map(a => a.s), ...walletSymbols(), ...(tx.length ? [ETF] : [])];
 // Tout ce dont les widgets et les rappels ont besoin quand l'appli est fermée ("track" en dernier)
 function share() {
   const held = wallet().held.filter(p => Q[p.key]);
@@ -189,7 +189,8 @@ async function loadFine() {
 // Code, bouton, texte, nombre de jours
 const PERIODS = [['1d', '1 j', '1 jour', 1], ['1w', '1 sem.', '1 semaine', 7], ['1m', '1 mois', '1 mois', 30], ['6m', '6 mois', '6 mois', 182], ['1y', '1 an', '1 an', 365], ['all', 'Tout', '', 0]];
 function renderCurve() {
-  const box = $('w-curve'), note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
+  const box = $('w-curve'); if (!box) return;
+  const note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
   loadHistory();
   if (hist.day !== today() || histNeed().length) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
   // Dernier point : le cours affiché dans le reste de l'appli
@@ -215,7 +216,7 @@ function renderCurve() {
   drawCurve(rows.flatMap((r, i) => versus ? [[r.d, cmp[i].me, cmp[i].etf]] : r.own || !i ? [[r.d, r.v, r.cost]] : []).filter((p, i, l) => close || !i || i === l.length - 1 || l[i + 1][0].slice(0, 10) !== p[0].slice(0, 10)), versus, cur[3] === 1);
 }
 // pts : [moment, ma courbe, courbe de comparaison]
-function drawCurve(pts, versus, oneDay) {
+function drawCurve(pts, versus, oneDay, ref = "Prix d'achat") {
   const box = $('w-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2]]), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   const X = i => L + (W - L - R) * i / (pts.length - 1), Y = x => T + (H - T - B) * (1 - (x - lo) / k), eu = x => conf.hide ? '•••' : (versus ? signed(x, k < 10 ? 2 : 0) : nf(x, k < 10 ? 2 : 0)) + ' €';
   const line = n => pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[n]).toFixed(1)).join('');
@@ -229,7 +230,7 @@ function drawCurve(pts, versus, oneDay) {
   const move = e => {
     const i = Math.max(0, Math.min(pts.length - 1, Math.round((e.clientX - box.getBoundingClientRect().left - L) / (W - L - R) * (pts.length - 1)))), p = pts[i];
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(p[1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
-    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : "Prix d'achat"} : ${euro(p[2], versus)}</small><small>${esc(day(ms(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }) + (p[0] >= fineFrom() && !p[0].endsWith('T23:59') ? ' à ' + hm(ms(p[0])) : ''))}</small>`; tip.hidden = false;
+    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : ref} : ${euro(p[2], versus)}</small><small>${esc(day(ms(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }) + (p[0] >= fineFrom() && !p[0].endsWith('T23:59') ? ' à ' + hm(ms(p[0])) : ''))}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };
@@ -249,16 +250,66 @@ function pickTop(full) {
   return `<div class="chips" id="w-pick" role="group" aria-label="Actions affichées"><button class="chip" data-act="w-pick" data-s="" aria-pressed="${!pick.size}">Tout</button>${l.map(p => `<button class="chip" data-act="w-pick" data-s="${esc(p.key)}" aria-pressed="${pick.has(p.key)}">${esc(shortName(p.n))}</button>`).join('')}</div>`
     + (pick.size ? `<p class="note">Montants et courbe pour ${pick.size > 1 ? pick.size + ' actions' : 'cette action'} seulement.</p>` : '');
 }
+/* ---------- Bot de trading (argent virtuel), lu dans un dépôt GitHub privé ---------- */
+const BOTS = [['trade_republic', 'Principal', 'Le compte de référence : 12 % maximum par action.'], ['essai_v3', 'Essai 20 %', 'Mêmes décisions que le principal, mais 20 % par action.'], ['essai_mensuel', 'Essai mensuel', 'Même méthode, relue une fois par mois.'], ['compte_large', '74 actions', 'Même méthode sur 74 actions de 6 pays.'], ['crypto', 'Crypto', 'Bitcoin et Ethereum, sans levier.']];
+let who = 'me', botId = 'trade_republic', bot = load('bot', {}), botBusy = false, botError = '', botAt = 0;
+const botOn = () => N ? N.botReady() : !!Object.keys(bot).length;
+const botSymbols = () => { const b = bot[botId]; if (!b) return []; const s = [...new Set([...Object.keys(b.p.positions), ...b.o.map(o => o.ticker)])]; return s.concat(s.map(k => Q[k] && Core.fx(Q[k].c).fx).filter(Boolean)); };
+const whoTop = () => `<div class="chips" role="group" aria-label="Portefeuille affiché">${[['me', 'Mon argent'], ['bot', 'Le bot (virtuel)']].map(w => `<button class="chip" data-act="who" data-k="${w[0]}" aria-pressed="${who === w[0]}">${w[1]}</button>`).join('')}</div>`;
+const showBot = () => { if (who === 'bot' && tab === 'wallet' && !sheet) render(); };
+async function loadBot(force) {
+  const id = botId;
+  if (!N || !N.botReady() || botBusy || !force && (Date.now() - (bot[id]?.t || 0) < 6e5 || Date.now() < botAt)) return;
+  botBusy = true;
+  try {
+    const [p, o] = await Promise.all(['portfolio', 'orders'].map(f => new Promise((ok, ko) => { waiting[++netId] = [ok, ko]; N.fetchBot(netId, id + '/' + f + '.json'); })));
+    const d = Core.botData(JSON.parse(p), JSON.parse(o)); if (!d) throw new Error('format');
+    bot[id] = { ...d, t: Date.now() }; save('bot', bot); botError = '';
+  } catch (e) {
+    botAt = Date.now() + 6e4; // pas de nouvel essai en boucle
+    botError = /HTTP 401/.test(e.message) ? 'GitHub refuse la clé : elle est fausse ou expirée.' : /HTTP 40[34]/.test(e.message) ? "La clé ne donne pas accès au dépôt bot-trading. Vérifie qu'il est bien coché." : e.message === 'format' ? 'Les fichiers du bot ont changé de forme.' : 'Bot injoignable pour le moment.';
+  }
+  botBusy = false;
+  if (id !== botId) return loadBot(true);
+  showBot(); await fetchQuotes(botSymbols()); if (botSymbols().some(s => !Q[s])) await fetchQuotes(botSymbols()); showBot();
+}
+function renderBot() {
+  const box = $('tab-wallet'), forget = N && N.botReady() ? '<button class="more" data-act="bot-forget">Retirer la clé GitHub</button>' : '';
+  if (!botOn()) {
+    if ($('bot-form')) return;
+    box.innerHTML = whoTop() + `<h3>Connecter le bot</h3><p class="trend">Les comptes du bot sont dans ton dépôt GitHub privé. La Cote a besoin d'une clé qui permet seulement de les lire.</p>
+      <ol class="steps"><li>Touche « Créer la clé » et connecte-toi à GitHub.</li><li>Dans « Repository access », choisis « Only select repositories », puis <b>bot-trading</b>.</li><li>Dans « Permissions », vérifie que « Contents » est sur « Read-only ».</li><li>Touche « Generate token », copie la clé et reviens ici.</li></ol>
+      <button class="btn wide" data-act="bot-create">Créer la clé</button>
+      <form class="add" id="bot-form" style="margin-top:12px"><input class="field" id="bot-key" type="password" autocomplete="off" placeholder="Colle la clé ici" aria-label="Clé GitHub"><button class="btn">Connecter</button></form>
+      <p class="note">La clé reste sur ce téléphone. Elle n'est ni dans la sauvegarde de La Cote, ni dans celle de Google.</p>`;
+    return;
+  }
+  const info = BOTS.find(b => b[0] === botId), d = bot[botId], scroll = $('bot-pick')?.scrollLeft || 0;
+  const top = whoTop() + `<div class="chips" id="bot-pick" role="group" aria-label="Compte du bot">${BOTS.map(b => `<button class="chip" data-act="bot-pick" data-s="${b[0]}" aria-pressed="${b[0] === botId}">${b[1]}</button>`).join('')}</div><p class="note">Argent virtuel, aucun ordre réel. ${info[2]}</p>${botError ? `<p class="note"><b class="down">${esc(botError)}</b></p>` : ''}`;
+  if (!d) { box.innerHTML = top + (botError ? '' : '<div class="empty">Chargement du bot…</div>') + forget; $('bot-pick').scrollLeft = scroll; return loadBot(); }
+  const b = Core.bot(d.p, d.o, inEuro), name = s => NAMES[s] || IDEAS.find(i => i[0] === s)?.[1] || Q[s]?.n || s, date = x => day(Date.parse(x + 'T12:00Z')), late = b.day && Date.now() - Date.parse(b.day) > 5 * 864e5;
+  const order = o => { const buy = o.side === 'BUY', p = o.status === 'filled' ? o.fill_price : o.ref_price; return `<button class="row plain" data-act="${Q[o.ticker] ? 'open' : 'nothing'}" data-s="${esc(o.ticker)}" data-n="${esc(name(o.ticker))}"><span><span class="n">${esc(name(o.ticker))}</span><small>${buy ? 'Achat' : 'Vente'}${o.status === 'filled' ? ' le ' + date(o.fill_date) : ' prévu' + (buy ? '' : 'e') + ', décidé' + (buy ? '' : 'e') + ' le ' + date(o.signal_date)}</small></span><span class="v">${typeof p === 'number' ? nf(o.qty * p, 2) + ' €' : ''}<small>${parts(o.qty)}</small></span></button>`; };
+  box.innerHTML = top + `<div class="total"><div><span class="big"><b>${nf(b.value, 2)} €</b></span><dl class="lines"><div><dt>Depuis le début</dt><dd><span class="${cls(b.gain)}">${signed(b.gain)} € (${signed(b.gain / b.start * 100)} %)</span></dd></div><div><dt>Pas investi</dt><dd>${nf(b.cash, 2)} €</dd></div></dl></div></div>
+    <p class="note">${b.day ? `Dernière séance jouée : ${date(b.day)}` : ''}${late ? ' <b class="down">(le bot semble arrêté)</b>' : ''}${b.live ? '' : '<br>Valeur de cette séance, en attendant tous les cours.'}</p>
+    <h3>Évolution</h3>${b.curve.length > 1 ? '<div class="chart" id="w-chart" role="img"></div><div class="keys"><span><i></i>Le bot</span><span><i class="alt"></i>Argent de départ</span></div>' : '<p class="note">La courbe commencera après la deuxième séance.</p>'}
+    <h3>Ses positions</h3>` + (b.held.map(p => { const share = p.value == null ? 0 : p.value / b.value * 100; return `<button class="row plain pos" data-act="${Q[p.s] ? 'open' : 'nothing'}" data-s="${esc(p.s)}" data-n="${esc(name(p.s))}"><span><span class="n">${esc(name(p.s))}</span><small>${p.q.toLocaleString('fr-FR', { maximumFractionDigits: 4 })} part${p.q >= 2 ? 's' : ''}${share ? `, ${nf(share, 0)} % du compte` : ''}</small></span><span class="v">${p.value == null ? '<small>Cours en attente</small>' : nf(p.value, 2) + ' €'}${p.total == null ? '' : `<span class="${cls(p.total)}">${p.total < 0 ? 'Perte' : 'Gain'} ${signed(p.total)} € (${signed(p.total / p.paid * 100)} %)</span>`}</span><span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`; }).join('') || '<p class="note">Aucune pour le moment.</p>')
+    + (b.wait.length ? `<h3>Ordres prévus (${b.wait.length})</h3>` + b.wait.slice(0, 8).map(order).join('') + (b.wait.length > 8 ? `<p class="note">Et ${b.wait.length - 8} autres.</p>` : '') : '')
+    + (b.done.length ? '<h3>Derniers ordres</h3>' + b.done.slice(0, 8).map(order).join('') : '') + forget;
+  $('bot-pick').scrollLeft = scroll;
+  if (b.curve.length > 1) drawCurve(b.live ? [...b.curve, [Core.stamp(Date.now()), b.value, b.start]] : b.curve, false, false, 'Départ');
+  loadBot();
+}
 function renderWallet() {
+  if (who === 'bot') return renderBot();
   const full = wallet(), keys = new Set([...full.held, ...full.sold].map(p => p.key));
   pick = new Set([...pick].filter(k => keys.has(k))); if (pick.size === keys.size) pick.clear();
   const w = pick.size ? wallet(pick) : full, scroll = $('w-pick')?.scrollLeft || 0, both = w.held.filter(p => p.src.has('me') && p.src.size > 1), top = notifTop();
   if (!full.held.length && !full.sold.length) {
-    $('tab-wallet').innerHTML = `${top}<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
+    $('tab-wallet').innerHTML = `${whoTop()}${top}<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
       <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div><button class="more" data-act="pick">Restaurer une sauvegarde</button>`;
     return;
   }
-  $('tab-wallet').innerHTML = `${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
+  $('tab-wallet').innerHTML = `${whoTop()}${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
       <dl class="lines"><div><dt>Aujourd'hui</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
       ${w.cost > 0 ? `<div><dt>Depuis l'achat</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
@@ -543,6 +594,7 @@ async function refresh(manual) {
   try {
     await resolveSymbols();
     const jobs = [fetchQuotes(allSymbols())];
+    if (manual && who === 'bot' && tab === 'wallet') jobs.push(loadBot(true));
     if (tab === 'news' || manual || Date.now() - news.t > 9e5) jobs.push(filter === 'mine' && tab === 'news' ? fetchMine() : fetchNews());
     await Promise.allSettled(jobs);
   } finally { busy = false; $('refresh').classList.remove('busy'); }
@@ -785,6 +837,10 @@ const ACT = {
   back: goBack, 'check-update': () => checkUpdate(true),
   nothing: () => toast('Aucun cours trouvé pour cette valeur'),
   hide: () => { conf.hide = !conf.hide; save('conf', conf); share(); renderWallet(); },
+  who: d => { who = d.k; renderWallet(); },
+  'bot-pick': d => { botId = d.s; botError = ''; botAt = 0; renderWallet(); fetchQuotes(botSymbols()).then(showBot); },
+  'bot-create': () => { const u = 'https://github.com/settings/personal-access-tokens/new?name=La+Cote&description=Lecture+du+bot&expires_in=366&contents=read'; N ? N.open(u) : window.open(u, '_blank', 'noopener'); },
+  'bot-forget': (d, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Confirmer : retirer la clé'; return; } N.setBotKey(''); bot = {}; save('bot', bot); botError = ''; renderWallet(); toast('Clé retirée'); },
   'w-pick': d => { if (!d.s) pick.clear(); else if (!pick.delete(d.s)) pick.add(d.s); renderWallet(); },
   'w-mode': d => { conf.wm = d.k; save('conf', conf); renderCurve(); }, 'w-period': d => { conf.wr = d.k; save('conf', conf); renderCurve(); },
   backup: saveBackup,
@@ -901,6 +957,13 @@ document.addEventListener('submit', async e => {
       Object.assign(tx.find(t => t.id === x.id), { s: val.s, n: val.n, i: '', q: dir * n, cash: -dir * cash }); save('tx', tx);
     } else addTrade(x, val, dir, n, cash);
     takeTrades(); goBack(); render(); toast('Portefeuille mis à jour'); loadWallet();
+  }
+  if (e.target.id === 'bot-form') {
+    const k = $('bot-key').value.trim();
+    // Les anciennes clés (ghp_) ouvrent tous les dépôts : refusées
+    if (!/^github_pat_\w{20,}$/.test(k)) return toast('Il faut une clé qui commence par github_pat_');
+    if (!N) return toast('Disponible sur le téléphone');
+    $('bot-key').value = ''; N.setBotKey(k); botError = ''; botAt = 0; $('bot-form').remove(); renderWallet();
   }
   if (e.target.id === 'feed-form') {
     let u = $('feed-url').value.trim();

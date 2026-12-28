@@ -134,6 +134,25 @@ const Core = {
     const all = [...m.values()].map(l => l.sort((a, b) => rank(a) - rank(b)));
     return [...all.map(l => ({ ...l[0], extra: false })), ...all.flatMap(l => l.slice(1).map(q => ({ ...q, extra: true })))];
   },
+  // Compte virtuel du bot ; euro(s) : cours actuel en euros, 0 si inconnu. Sans tous les cours, on garde la valeur de la dernière séance.
+  bot(p, orders, euro) {
+    const last = p.history.at(-1), held = Object.entries(p.positions).filter(x => x[1].qty > 0).map(([s, x]) => {
+      const now = euro(s), cost = x.qty * x.avg_price, value = now ? now * x.qty : null;
+      return { s, q: x.qty, value, total: value == null ? null : value - cost, paid: cost };
+    }).sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
+    const live = held.every(h => h.value != null), value = live ? p.cash + held.reduce((x, h) => x + h.value, 0) : last?.equity ?? p.initial_cash;
+    return { held, live, cash: p.cash, start: p.initial_cash, value, gain: value - p.initial_cash, day: last?.date || '', curve: p.history.map(h => [h.date + 'T23:59', h.equity, p.initial_cash]),
+      wait: orders.filter(o => o.status === 'pending'), done: orders.filter(o => o.status === 'filled').sort((a, b) => a.fill_date < b.fill_date ? 1 : a.fill_date > b.fill_date ? -1 : 0) };
+  },
+  // Garde seulement ce qui s'affiche ; null si le fichier n'a pas la forme attendue
+  botData(p, orders) {
+    const n = v => typeof v === 'number' && isFinite(v), s = v => typeof v === 'string';
+    if (!p || !n(p.cash) || !n(p.initial_cash) || typeof p.positions !== 'object' || !p.positions || !Array.isArray(p.history) || !Array.isArray(orders)) return null;
+    return {
+      p: { cash: p.cash, initial_cash: p.initial_cash, positions: Object.fromEntries(Object.entries(p.positions).filter(x => n(x[1]?.qty) && n(x[1]?.avg_price)).map(([k, x]) => [k, { qty: x.qty, avg_price: x.avg_price }])), history: p.history.filter(h => /^\d{4}-\d\d-\d\d$/.test(h?.date) && n(h.equity)).map(h => ({ date: h.date, equity: h.equity })) },
+      o: orders.filter(o => s(o?.ticker) && n(o.qty) && (o.status === 'pending' || o.status === 'filled' && n(o.fill_price) && s(o.fill_date))).map(({ ticker, side, qty, status, signal_date, ref_price, fill_date, fill_price }) => ({ ticker, side, qty, status, signal_date, ref_price, fill_date, fill_price })).slice(-80)
+    };
+  },
   // Prix par part trop loin du cours : sans doute une autre valeur
   far(paid, now) { return !!(paid > 0 && now > 0) && Math.abs(paid / now - 1) >= .3; },
   // Valeurs connues citées dans un texte ; un nom contenu dans un autre nom cité ne compte pas

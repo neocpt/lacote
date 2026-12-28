@@ -86,6 +86,15 @@ test("gain du jour d'un achat récent, gain depuis le début", () => {
   const f = [{ id: 'f', d: '2026-12-28T10:00:00Z', k: 't', i: 'T', q: .4014, cash: -32 }], n = (id, q) => ({ id, src: 'tn', d: '2026-12-28T10:00:09Z', k: 't', i: 'IREN', q, cash: -32 });
   eq(C.reconcile([n('x', .4014)], f, t => t.i).length, 0); eq(C.reconcile([n('x', .5)], f, t => t.i).length, 1);
 });
+test('compte virtuel du bot', () => {
+  const p = { cash: 5000, initial_cash: 10000, positions: { A: { qty: 10, avg_price: 200 }, B: { qty: 2, avg_price: 1500 } }, history: [{ date: '2026-12-23', equity: 10000 }, { date: '2026-12-24', equity: 10050 }] };
+  const o = [{ ticker: 'A', side: 'BUY', qty: 10, status: 'filled', fill_date: '2026-12-02', fill_price: 200, notes: { x: 1 } }, { ticker: 'B', side: 'BUY', qty: 2, status: 'filled', fill_date: '2026-12-10', fill_price: 1500 }, { ticker: 'C', side: 'BUY', qty: 1, status: 'pending', signal_date: '2026-12-24', ref_price: 5 }, { ticker: 'D', side: 'BUY', qty: 1, status: 'vetoed' }];
+  const d = C.botData(p, o), b = C.bot(d.p, d.o, s => ({ A: 220, B: 1400 })[s] || 0);
+  eq([b.value, b.gain, b.live, b.day, b.wait.length, b.done.map(x => x.ticker).join('')].join(), '10000,0,true,2026-12-24,1,BA');
+  eq(b.held.map(h => h.s + h.total).join(), 'B-200,A200'); eq('notes' in d.o[0], false);
+  const w = C.bot(d.p, d.o, s => s === 'A' ? 220 : 0); eq(w.live, false); eq(w.value, 10050);
+  eq(C.botData({ message: 'Not Found' }, []), null); eq(C.botData(p, {}), null);
+});
 test('recherche : une ligne par entreprise', () => {
   const q = (symbol, longname, exchDisp, quoteType = 'EQUITY') => ({ symbol, longname, exchDisp, quoteType }), main = l => C.listings(l).filter(x => !x.extra).map(x => x.symbol).join();
   const l = [q('TTE', 'TotalEnergies SE', 'NYSE'), q('TTE.PA', 'TotalEnergies SE', 'Paris'), q('FP.VI', 'TotalEnergies SE', 'Vienna'), q('EC.PA', 'TotalEnergies EP Gabon Société Anonyme', 'Paris'), q('RZW.SG', 'TotalEnergies EP Gabon', 'Stuttgart')];

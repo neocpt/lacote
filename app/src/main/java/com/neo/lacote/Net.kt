@@ -57,14 +57,25 @@ object Net {
         crumb = once("https://query1.finance.yahoo.com/v1/test/getcrumb", cookie)
     }
 
+    /** Comptes virtuels du bot, dans un dépôt privé. La clé ne part que vers ce dossier de l'API de GitHub. */
+    fun bot(file: String, key: String): String {
+        require(Regex("[a-z0-9_]+/(portfolio|orders)\\.json").matches(file)) { "Fichier refusé" }
+        return once("https://api.github.com/repos/neocpt/bot-trading/contents/journal/$file?ref=master", key = key)
+    }
+
     class HttpError(val code: Int) : Exception("HTTP $code")
 
-    private fun once(address: String, cookie: String = ""): String {
+    private fun once(address: String, cookie: String = "", key: String = ""): String {
         val c = URL(address).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 10_000
             c.readTimeout = 15_000
             c.setRequestProperty("User-Agent", UA)
+            if (key.isNotEmpty()) {
+                c.instanceFollowRedirects = false
+                c.setRequestProperty("Authorization", "Bearer $key")
+                c.setRequestProperty("Accept", "application/vnd.github.raw+json")
+            }
             if (cookie.isNotEmpty()) c.setRequestProperty("Cookie", cookie)
             if (c.responseCode != 200) throw HttpError(c.responseCode)
             val out = java.io.ByteArrayOutputStream()

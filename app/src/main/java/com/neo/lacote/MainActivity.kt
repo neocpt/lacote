@@ -158,10 +158,17 @@ class MainActivity : Activity() {
             }
         }
 
-        @JavascriptInterface fun load(key: String): String? = Data.text(this@MainActivity, key)
+        @JavascriptInterface fun load(key: String): String? = if (key == "botKey") null else Data.text(this@MainActivity, key)
+
+        /** La clé GitHub entre, mais l'interface ne peut pas la relire. */
+        @JavascriptInterface fun setBotKey(key: String) = Data.put(this@MainActivity, "botKey", key)
+
+        @JavascriptInterface fun botReady() = !Data.text(this@MainActivity, "botKey").isNullOrEmpty()
+
+        @JavascriptInterface fun fetchBot(id: Int, file: String) = run(id) { Net.bot(file, Data.text(this@MainActivity, "botKey") ?: "") }
 
         @JavascriptInterface fun save(key: String, value: String) {
-            if (key == "fired" || key == "told" || key == "remindDay" || key == "trn" || key == "trnSeen") return
+            if (key == "fired" || key == "told" || key == "remindDay" || key == "trn" || key == "trnSeen" || key == "botKey") return
             Data.prefs(this@MainActivity, key).edit().putString(key, value).apply()
             if (key == "alerts" || key == "track") AlertJob.schedule(this@MainActivity)
             // L'interface enregistre "track" en dernier : les widgets ont alors tout ce qu'il faut
