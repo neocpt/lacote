@@ -184,6 +184,30 @@ const Core = {
       return !m;
     });
   },
+  // Frais de Trade Republic (1 € par ordre, 0 pour un plan d'épargne) et taxe sur les achats de grandes actions françaises (0,4 %, estimée).
+  // r : lecture de la notification. Si son total dépasse déjà parts x prix, tout est compris dedans.
+  costs(text, r, dir, amount, s, type) {
+    if (dir > 0 && r?.q && r.price && r.total - r.q * r.price > .5) return { fee: 0, tax: 0 };
+    const plan = /plan d|savings plan|sparplan|saveback|round.?up|arrondi/.test(Core.fold(text || ''));
+    // Cotées à Paris mais étrangères : pas de taxe
+    const fr = /\.PA$/.test(s || '') && type === 'EQUITY' && !/^(AIR|STMPA|STLAP|APAM|MT)\./.test(s);
+    return { fee: plan ? 0 : 1, tax: dir > 0 && fr ? Math.round(amount * .4) / 100 : 0 };
+  },
+  // Argent sorti (achat, négatif) ou reçu (vente), frais et taxe compris
+  paid(dir, amount, c) { return -dir * amount - c.fee - c.tax; },
+  // Achats lus dans une notification avant la version 18 : enregistrés sans les frais. typeOf(s) vide : cours pas encore connu, on attend.
+  addCosts(tx, typeOf) {
+    const done = [];
+    for (const t of tx) {
+      if (t.src !== 'tn' || t.k !== 't' || t.fee != null || t.d < '2026-12-22' || !typeOf(t.s)) continue;
+      const dir = Math.sign(t.q), amount = Math.abs(t.cash), r = t.m ? Core.tradeNotif(...t.m) : null, read = r?.q && r.price ? r.q * r.price : 0;
+      // Montant déjà corrigé à la main : on n'y touche pas
+      const c = read && Math.abs(amount / read - 1) > .005 ? { fee: 0, tax: 0 } : Core.costs(t.m?.join(' '), r, dir, amount, t.s, typeOf(t.s));
+      Object.assign(t, c, { cash: Core.paid(dir, amount, c) });
+      if (c.fee || c.tax) done.push(t);
+    }
+    return done;
+  },
   // Opérations -> positions, au prix de revient moyen, frais compris
   positions(list, keyOf) {
     const m = {}, carry = {};
@@ -295,7 +319,7 @@ const Core = {
     if (x?.app !== 'La Cote' || !n(x.t) || !o(d)) return null;
     const list = (k, ok) => Array.isArray(d[k]) && d[k].every(e => o(e) && ok(e)), web = u => s(u) && /^https?:\/\//.test(u);
     const ok = list('watch', w => s(w.s) && s(w.n)) && list('alerts', a => s(a.id) && s(a.s) && s(a.n) && n(a.p) && ['>', '<', '%'].includes(a.op))
-      && list('saved', a => web(a.url) && s(a.title)) && list('tx', t => s(t.id) && s(t.d) && !isNaN(Date.parse(t.d)) && s(t.n) && (s(t.s) || s(t.i)) && ['t', 'c', 'v'].includes(t.k) && n(t.q) && n(t.cash))
+      && list('saved', a => web(a.url) && s(a.title)) && list('tx', t => s(t.id) && s(t.d) && !isNaN(Date.parse(t.d)) && s(t.n) && (s(t.s) || s(t.i)) && ['t', 'c', 'v'].includes(t.k) && n(t.q) && n(t.cash) && [t.fee, t.tax].every(v => v === undefined || n(v)))
       && o(d.conf) && Array.isArray(d.conf.off) && Array.isArray(d.conf.feeds) && d.conf.feeds.every(f => o(f) && s(f.id) && s(f.n) && s(f.u) && f.u.startsWith('https://'))
       && o(d.symOf) && Object.values(d.symOf).every(v => o(v) && s(v.s)) && o(d.alias) && Object.values(d.alias).every(v => o(v) && s(v.s) && s(v.n)) && n(d.txTime);
     return ok ? { t: x.t, data: d } : null;

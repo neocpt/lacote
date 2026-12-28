@@ -373,12 +373,14 @@ const dropTrade = id => N ? N.dropTrade(id) : save('trn', load('trn', []).filter
 const knownValues = () => [...wallet().held.map(p => ({ s: p.key, n: p.n })), ...watch.map(w => ({ s: w.s, n: w.n }))].filter((x, i, l) => l.findIndex(y => y.s === x.s) === i);
 const titleKey = x => Core.fold(x.title + ' ' + x.text).replace(/[\d.,]+/g, '').replace(/\s+/g, ' ').trim();
 // m : texte de la notification, gardé pour pouvoir changer d'action plus tard
-const addTrade = (x, v, dir, q, cash) => { tx.push({ id: x.id, d: new Date(x.t).toISOString(), i: v.i || '', s: v.s, n: v.n, a: '', src: 'tn', k: 't', q: dir * q, cash: -dir * cash, m: [x.title, x.text] }); save('tx', tx); dropTrade(x.id); };
+const addTrade = (x, v, dir, q, amount, c) => { tx.push({ id: x.id, d: new Date(x.t).toISOString(), i: v.i || '', s: v.s, n: v.n, a: '', src: 'tn', k: 't', q: dir * q, cash: Core.paid(dir, amount, c), ...c, m: [x.title, x.text] }); save('tx', tx); dropTrade(x.id); };
 // Cours actuel en euros, 0 si inconnu
 const inEuro = s => { const q = Q[s], f = q && Core.fx(q.c), rate = f && (f.fx ? Q[f.fx]?.p : 1); return rate && q.p != null ? q.p / rate / f.k : 0; };
 // Ajoute ce qui est clair, met le reste dans "todo" pour que l'utilisateur complète
 function takeTrades() {
   let added = 0; todo = [];
+  const late = Core.addCosts(tx, s => Q[s]?.type);
+  if (late.length) { save('tx', tx); share(); toast(`Frais et taxe ajoutés : ${late.map(t => `${t.n}, ${euro(Math.abs(t.cash))}`).join(' ; ')}`); }
   for (const x of load('trn', [])) {
     if (tx.some(t => t.id === x.id)) { dropTrade(x.id); continue; }
     const r = Core.tradeNotif(x.title, x.text);
@@ -389,7 +391,7 @@ function takeTrades() {
     // Prix très loin du cours : sans doute mal lu
     const now = v ? inEuro(v.s) : 0, unit = r.price || (r.q ? cash / r.q : 0);
     const held = v && wallet().held.find(p => p.key === v.s)?.q || 0;
-    if (r.sure && v && now && !Core.far(cash / r.q, now) && (r.dir > 0 || r.q <= held + 1e-6)) { addTrade(x, v, r.dir, r.q, cash); added++; }
+    if (r.sure && v && now && !Core.far(cash / r.q, now) && (r.dir > 0 || r.q <= held + 1e-6)) { addTrade(x, v, r.dir, r.q, cash, Core.costs(all, r, r.dir, cash, v.s, Q[v.s]?.type)); added++; }
     else {
       // Un choix passé ne ressert que si le texte cite un nom et que le prix colle
       const old = Core.guess(x.title, x.text) && alias[titleKey(x)];
@@ -413,7 +415,7 @@ function openListen() {
 // Corriger une opération rangée dans la mauvaise valeur
 function openMove(id) {
   const t = tx.find(t => t.id === id); if (!t) return;
-  const q = Math.abs(t.q), cash = Math.abs(t.cash);
+  const q = Math.abs(t.q), cash = Math.abs(t.cash) - Math.sign(t.q) * ((t.fee || 0) + (t.tax || 0));
   openComplete(id, { id, t: Date.parse(t.d), title: t.m?.[0] || `${t.q > 0 ? 'Achat' : 'Vente'} du ${day(Date.parse(t.d), { day: 'numeric', month: 'long' })}`, text: t.m?.[1] || `Rangé dans ${t.n}`, old: t, name: t.m ? Core.guess(...t.m) : '', r: { dir: Math.sign(t.q), q, price: 0, total: cash }, hits: [] });
 }
 function openComplete(id, x = todo.find(t => t.id === id)) {
@@ -425,13 +427,22 @@ function openComplete(id, x = todo.find(t => t.id === id)) {
     <h3>L'opération</h3><form class="grid" id="tn-form"><select class="field" id="tn-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1"${r.dir < 0 ? ' selected' : ''}>Vente</option></select>
       <input class="field" id="tn-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts" value="${show(r.q)}">
       <input class="field" id="tn-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros" value="${show(unit)}">
-      <input class="field" id="tn-t" inputmode="decimal" autocomplete="off" placeholder="ou montant total en €" aria-label="Montant total en euros" value="${unit ? '' : show(r.total)}"><button class="btn">${x.old ? 'Enregistrer' : 'Ajouter au portefeuille'}</button></form>
+      <input class="field" id="tn-t" inputmode="decimal" autocomplete="off" placeholder="ou montant hors frais en €" aria-label="Montant hors frais en euros" value="${unit ? '' : show(r.total)}">
+      <label>Frais en €<input class="field" id="tn-f" inputmode="decimal" autocomplete="off" placeholder="0" value="${show(x.old?.fee)}"></label><label>Taxe en €<input class="field" id="tn-x" inputmode="decimal" autocomplete="off" placeholder="0" value="${show(x.old?.tax)}"></label>
+      <p class="note" style="grid-column:1/-1;padding:0">Le total doit être celui écrit dans le détail de l'ordre, sur Trade Republic : <b id="tn-sum"></b></p><button class="btn">${x.old ? 'Enregistrer' : 'Ajouter au portefeuille'}</button></form>
     ${x.old ? '' : `<button class="btn wide soft" data-act="ignore" data-id="${esc(id)}">Ce n'est pas un achat ou une vente</button>`}`);
   // Les valeurs dont le cours est trop loin du prix payé ne sont pas proposées
   sheet.list = x.hits.length ? x.hits : knownValues().filter(v => v.s !== (x.old && keyOf(x.old)) && !Core.far(unit, inEuro(v.s)));
-  drawValues();
+  drawValues(); fillCosts();
   const name = x.old ? x.name : Core.guess(x.title, x.text);
   if (!x.hits.length && name) { $('tn-n').value = name; findValues(name, true); }
+}
+// Montant hors frais, frais et taxe du formulaire. Les frais proposés suivent la saisie, sauf si on les a changés
+const tnRead = () => { const n = Core.number($('tn-q').value), p = Core.number($('tn-p').value); return { n, amount: p ? n * p : Core.number($('tn-t').value), dir: +$('tn-k').value, c: { fee: Core.number($('tn-f').value) || 0, tax: Core.number($('tn-x').value) || 0 } }; };
+function fillCosts() {
+  const { x, v } = sheet, f = tnRead(), put = (id, y) => { $(id).value = y ? String(y).replace('.', ',') : ''; };
+  if (!x.old && !sheet.ownCosts) { f.c = Core.costs(x.title + ' ' + x.text, x.r, f.dir, f.amount || 0, v?.s, Q[v?.s]?.type); put('tn-f', f.c.fee); put('tn-x', f.c.tax); }
+  $('tn-sum').textContent = f.amount ? nf(Math.abs(Core.paid(f.dir, f.amount, f.c)), 2) + ' €' : '–';
 }
 const PLACES = { XPAR: 'Paris', Vienna: 'Vienne', London: 'Londres', Frankfurt: 'Francfort', XETRA: 'Francfort, Xetra', Milan: 'Milan', Brussels: 'Bruxelles', 'OTC Markets': 'New York, hors cote', NYSE: 'New York', NASDAQ: 'Nasdaq' };
 const place = q => PLACES[q.exchDisp] || q.exchDisp || q.symbol;
@@ -488,7 +499,7 @@ function renderPosition() {
       <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div></dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
       <input class="field" id="tx-d" type="date" aria-label="Date" value="${new Date().toLocaleDateString('sv')}" max="${new Date().toLocaleDateString('sv')}"><input class="field" id="tx-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts"><input class="field" id="tx-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros"><button class="btn">Enregistrer</button></form>
-      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}</small></span><button class="link" data-act="move-tx" data-id="${esc(t.id)}">Changer</button><button class="link" data-act="del-ask" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
+      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}${t.fee || t.tax ? `, dont ${euro((t.fee || 0) + (t.tax || 0))} de frais et taxe` : ''}</small></span><button class="link" data-act="move-tx" data-id="${esc(t.id)}">Changer</button><button class="link" data-act="del-ask" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
 }
 
 /* ---------- Articles ---------- */
@@ -920,7 +931,7 @@ const ACT = {
   },
   listen: openListen, allow: () => N && N.allowListening(), 'app-info': () => N && N.appInfo(), complete: d => openComplete(d.id),
   'more-values': () => { sheet.more = true; drawValues(); }, 'more-found': (d, b) => { $('found').querySelectorAll('[hidden]').forEach(r => r.hidden = false); b.remove(); },
-  value: d => { sheet.v = sheet.list.find(v => v.s === d.s); drawValues(); },
+  value: async d => { const cur = sheet; cur.v = cur.list.find(v => v.s === d.s); drawValues(); fillCosts(); if (!Q[d.s]) { await fetchQuotes([d.s]).catch(() => {}); if (sheet === cur) fillCosts(); } },
   ignore: d => { dropTrade(d.id); takeTrades(); goBack(); render(); },
   'move-tx': d => openMove(d.id),
   'del-ask': (d, b) => { b.dataset.act = 'del-tx'; b.textContent = 'Confirmer'; },
@@ -957,6 +968,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (b) { if (b.closest('label')) e.preventDefault(); ACT[b.dataset.act](b.dataset, b); }
 });
 document.addEventListener('input', e => {
+  if (/^tn-[qptkfx]$/.test(e.target.id)) { if (/[fx]$/.test(e.target.id)) sheet.ownCosts = true; fillCosts(); }
   if (e.target.id === 'find') find(e.target.value);
   if (e.target.id === 'news-q') { shown = 40; renderNews(); }
   if (e.target.id === 'saved-q') renderSaved();
@@ -996,24 +1008,25 @@ document.addEventListener('submit', async e => {
     await findValues(v);
   }
   if (e.target.id === 'tn-form') {
-    const { x, v } = sheet, n = Core.number($('tn-q').value), p = Core.number($('tn-p').value), total = Core.number($('tn-t').value), dir = +$('tn-k').value;
+    const { x, v } = sheet, { n, amount, dir } = tnRead();
     if (!v) return toast('Choisis la valeur concernée');
-    if (!n || !(p || total)) return toast('Remplis le nombre de parts et le prix');
+    if (!n || !amount) return toast('Remplis le nombre de parts et le prix');
     if (dir < 0 && n > (wallet().held.find(h => h.key === v.s)?.q || 0) + 1e-6) return toast('Tu ne peux pas vendre plus que ce que tu as');
     const val = { s: v.s, n: v.name || v.n };
     // Prix très loin du cours : on demande de confirmer
-    const cur = sheet, cash = p ? n * p : total;
+    const cur = sheet;
     if (!Q[v.s]) await fetchQuotes([v.s]);
     if (sheet !== cur) return;
-    const now = inEuro(v.s), check = v.s + '|' + cash / n;
-    if (Core.far(cash / n, now) && sheet.sure !== check) { sheet.sure = check; return toast(`${val.n} cote ${nf(now, 2)} €, pas ${nf(cash / n, 2)} €. Si c'est bien la bonne action, touche encore le bouton.`); }
+    fillCosts();
+    const now = inEuro(v.s), check = v.s + '|' + amount / n, c = tnRead().c;
+    if (Core.far(amount / n, now) && sheet.sure !== check) { sheet.sure = check; return toast(`${val.n} cote ${nf(now, 2)} €, pas ${nf(amount / n, 2)} €. Si c'est bien la bonne action, touche encore le bouton.`); }
     if (Core.guess(x.title, x.text) && !x.old) { alias[titleKey(x)] = val; save('alias', alias); }
     if (x.old) {
       const bad = keyOf(x.old);
       for (const k in alias) if (alias[k].s === bad) delete alias[k];
       save('alias', alias);
-      Object.assign(tx.find(t => t.id === x.id), { s: val.s, n: val.n, i: '', q: dir * n, cash: -dir * cash }); save('tx', tx);
-    } else addTrade(x, val, dir, n, cash);
+      Object.assign(tx.find(t => t.id === x.id), { s: val.s, n: val.n, i: '', q: dir * n, cash: Core.paid(dir, amount, c), ...c }); save('tx', tx);
+    } else addTrade(x, val, dir, n, amount, c);
     takeTrades(); goBack(); render(); toast('Portefeuille mis à jour'); loadWallet();
   }
   if (e.target.id === 'bot-form') {

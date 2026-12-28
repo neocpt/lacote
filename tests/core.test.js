@@ -201,3 +201,17 @@ test("la courbe depuis l'achat part du prix payé", () => {
   // Deuxième achat : le prix moyen change, le départ reste à 0 %
   r = f([T(2, 'A', 1, -11), T(3, 'A', 1, -13)]); eq(r.map(x => x.avg).join(), '11,12,12'); eq(pc(r), '0.00,0.00,25.00');
 });
+test('frais et taxe des achats lus dans les notifications', () => {
+  const c = (...a) => { const x = C.costs(...a); return x.fee + '|' + x.tax; };
+  eq(c('Achat exécuté', null, 1, 50, 'MC.PA', 'EQUITY'), '1|0.2'); eq(c('', null, 1, 50, 'AIR.PA', 'EQUITY'), '1|0'); eq(c('', null, 1, 50, 'CW8.PA', 'ETF'), '1|0');
+  eq(c('', null, -1, 50, 'MC.PA', 'EQUITY'), '1|0'); eq(c("Plan d'épargne exécuté", null, 1, 50, 'NVDA', 'EQUITY'), '0|0');
+  eq(c('', { q: 2, price: 10, total: 21 }, 1, 21, 'NVDA', 'EQUITY'), '0|0'); eq(c('', { q: 2, price: 10, total: 20 }, 1, 20, 'NVDA', 'EQUITY'), '1|0');
+  eq(C.paid(1, 50, { fee: 1, tax: .2 }), -51.2); eq(C.paid(-1, 50, { fee: 1, tax: 0 }), 49);
+});
+test('anciens achats sans frais corrigés une seule fois', () => {
+  const op = (o) => ({ src: 'tn', k: 't', d: '2026-12-28T10:00:00Z', s: 'MC.PA', n: 'LVMH', q: .1, cash: -50, ...o }), type = s => s && 'EQUITY';
+  const l = [op({}), op({ src: 'tr' }), op({ src: 'me' }), op({ d: '2026-12-20T10:00:00Z' }), op({ m: ['Ordre exécuté', 'Achat de 0,1 action LVMH à 500 €'] }), op({ cash: -51.2, m: ['Ordre exécuté', 'Achat de 0,1 action LVMH à 500 €'] })];
+  eq(C.addCosts(l, () => '').length, 0); eq(l[0].cash, -50);                    // cours pas encore connu : rien ne change
+  eq(C.addCosts(l, type).length, 2); eq(l.map(t => t.cash).join(), '-51.2,-50,-50,-50,-51.2,-51.2');
+  eq(C.addCosts(l, type).length, 0); eq(l[0].cash, -51.2);
+});
