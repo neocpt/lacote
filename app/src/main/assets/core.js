@@ -123,6 +123,17 @@ const Core = {
     return (title + ' ' + text).replace(/[€$£×@:;!?()"«»•·|/]|[.,](?=\s|$)/g, ' ').replace(/(^|\s)[dl]['’]/gi, '$1').split(/\s+/)
       .filter(w => { const f = Core.fold(w); return /\p{L}/u.test(w) && !common.test(f) && !seen.has(f) && seen.add(f); }).slice(0, 5).join(' ');
   },
+  // Résultats de recherche Yahoo : une ligne par entreprise, Paris en priorité ; ses autres cotations ont extra = true
+  listings(quotes) {
+    const m = new Map(), rank = q => q.symbol.endsWith('.PA') ? 0 : /OTC/i.test(q.exchDisp || '') ? 2 : 1;
+    for (const q of quotes) {
+      // Les fonds aux noms proches sont différents : nom complet exigé
+      const n = q.longname || q.shortname || q.symbol, k = q.quoteType + '|' + Core.fold(q.quoteType === 'EQUITY' ? Core.keyword(n) : n).replace(/^l'/, '').replace(/[^a-z0-9]+/g, ' ').trim();
+      m.has(k) ? m.get(k).push(q) : m.set(k, [q]);
+    }
+    const all = [...m.values()].map(l => l.sort((a, b) => rank(a) - rank(b)));
+    return [...all.map(l => ({ ...l[0], extra: false })), ...all.flatMap(l => l.slice(1).map(q => ({ ...q, extra: true })))];
+  },
   // Prix par part trop loin du cours : sans doute une autre valeur
   far(paid, now) { return !!(paid > 0 && now > 0) && Math.abs(paid / now - 1) >= .3; },
   // Valeurs connues citées dans un texte ; un nom contenu dans un autre nom cité ne compte pas

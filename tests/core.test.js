@@ -86,6 +86,14 @@ test("gain du jour d'un achat récent, gain depuis le début", () => {
   const f = [{ id: 'f', d: '2026-12-28T10:00:00Z', k: 't', i: 'T', q: .4014, cash: -32 }], n = (id, q) => ({ id, src: 'tn', d: '2026-12-28T10:00:09Z', k: 't', i: 'IREN', q, cash: -32 });
   eq(C.reconcile([n('x', .4014)], f, t => t.i).length, 0); eq(C.reconcile([n('x', .5)], f, t => t.i).length, 1);
 });
+test('recherche : une ligne par entreprise', () => {
+  const q = (symbol, longname, exchDisp, quoteType = 'EQUITY') => ({ symbol, longname, exchDisp, quoteType }), main = l => C.listings(l).filter(x => !x.extra).map(x => x.symbol).join();
+  const l = [q('TTE', 'TotalEnergies SE', 'NYSE'), q('TTE.PA', 'TotalEnergies SE', 'Paris'), q('FP.VI', 'TotalEnergies SE', 'Vienna'), q('EC.PA', 'TotalEnergies EP Gabon Société Anonyme', 'Paris'), q('RZW.SG', 'TotalEnergies EP Gabon', 'Stuttgart')];
+  eq(main(l), 'TTE.PA,EC.PA'); eq(C.listings(l).length, 5);
+  eq(main([q('AIL.DU', 'Air Liquide SA', 'Dusseldorf'), q('AI.PA', "L'Air Liquide S.A.", 'Paris')]), 'AI.PA');
+  eq(main([q('LVMUY', 'LVMH Moët Hennessy - Louis Vuitton, Société Européenne', 'OTC Markets'), q('MOH.DE', 'LVMH Moët Hennessy - Louis Vuitton, Société Européenne', 'XETRA')]), 'MOH.DE');
+  eq(main([q('IWDA.AS', 'iShares Core MSCI World', 'Amsterdam', 'ETF'), q('EUNL.DE', 'iShares Core MSCI World', 'XETRA', 'ETF'), q('URTH', 'iShares MSCI World ETF', 'NYSEArca', 'ETF')]), 'IWDA.AS,URTH');
+});
 test('nom de la valeur dans une notification', () => {
   eq(C.guess('Ordre exécuté', "Achat de 0,4014 action TotalEnergies à 79,72 €"), 'TotalEnergies'); eq(C.guess('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"), 'Airbus');
   eq(C.guess('Order executed', 'You bought 0.25 shares of NVIDIA at €126.10'), 'NVIDIA'); eq(C.guess('Ordre exécuté', "Ton ordre d'achat de 5 actions a été exécuté à 13,20 €"), '');

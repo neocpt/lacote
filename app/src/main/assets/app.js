@@ -344,6 +344,8 @@ function openComplete(id, x = todo.find(t => t.id === id)) {
   const name = x.old ? x.name : Core.guess(x.title, x.text);
   if (!x.hits.length && name) { $('tn-n').value = name; findValues(name, true); }
 }
+const PLACES = { XPAR: 'Paris', Vienna: 'Vienne', London: 'Londres', Frankfurt: 'Francfort', XETRA: 'Francfort, Xetra', Milan: 'Milan', Brussels: 'Bruxelles', 'OTC Markets': 'New York, hors cote', NYSE: 'New York', NASDAQ: 'Nasdaq' };
+const place = q => PLACES[q.exchDisp] || q.exchDisp || q.symbol;
 async function findValues(name, quiet) {
   const cur = sheet;
   try {
@@ -351,11 +353,10 @@ async function findValues(name, quiet) {
     if (sheet !== cur) return;
     if (!l.length) return quiet || toast('Aucune valeur trouvée');
     // Paris d'abord : c'est aussi la cotation retenue lors d'un import
-    l.sort((a, b) => b.symbol.endsWith('.PA') - a.symbol.endsWith('.PA'));
-    sheet.list = l.map(q => ({ s: q.symbol, n: (q.longname || q.shortname || q.symbol) + ' (' + q.symbol + ')', name: q.longname || q.shortname || q.symbol })); sheet.v = null; drawValues();
+    sheet.list = Core.listings(l).map(q => ({ s: q.symbol, n: `${q.longname || q.shortname || q.symbol} (${place(q)})`, name: q.longname || q.shortname || q.symbol, extra: q.extra })); sheet.v = null; sheet.more = false; drawValues();
   } catch { if (!quiet) toast('Recherche impossible pour le moment'); }
 }
-const drawValues = () => { $('tn-v').innerHTML = sheet.list.map(v => `<button class="chip" data-act="value" data-s="${esc(v.s)}" aria-pressed="${sheet.v?.s === v.s}">${esc(v.n)}</button>`).join('') || '<p class="note">Cherche la valeur ci-dessous.</p>'; };
+const drawValues = () => { $('tn-v').innerHTML = sheet.list.filter(v => sheet.more || !v.extra).map(v => `<button class="chip" data-act="value" data-s="${esc(v.s)}" aria-pressed="${sheet.v?.s === v.s}">${esc(v.n)}</button>`).join('') + (!sheet.more && sheet.list.some(v => v.extra) ? '<button class="link" data-act="more-values">Voir plus</button>' : '') || '<p class="note">Cherche la valeur ci-dessous.</p>'; };
 function openImport() {
   const last = load('txTime', 0);
   showSheet({ kind: 'import' }, 'Importer de Trade Republic', `<ol class="steps"><li>Ouvre Trade Republic avec le bouton ci-dessous.</li><li>Va dans ton profil, puis « Relevés » et « Export des transactions ». Les noms peuvent varier un peu.</li><li>Choisis toute la période, puis crée le fichier CSV.</li><li>Partage-le vers La Cote.</li></ol>
@@ -737,7 +738,8 @@ function find(v) {
       const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=15&newsCount=0&q=' + encodeURIComponent(v))).quotes || []).filter(q => q.symbol && q.quoteType !== 'OPTION');
       if (!still()) return;
       const kinds = { EQUITY: 'Action', ETF: 'ETF', INDEX: 'Indice', CURRENCY: 'Devise', CRYPTOCURRENCY: 'Crypto', FUTURE: 'Contrat à terme', MUTUALFUND: 'Fonds' };
-      $('found').innerHTML = l.map(q => { const n = q.longname || q.shortname || q.symbol; return `<button class="row plain" data-act="open" data-s="${esc(q.symbol)}" data-n="${esc(n)}"><span><span class="n">${esc(n)}</span><small>${esc([kinds[q.quoteType] || q.typeDisp, q.exchDisp].filter(Boolean).join(', '))}</small></span><small>${esc(q.symbol)}</small></button>`; }).join('') || '<p class="note">Aucun résultat. Essaie le code de la valeur ou son nom complet.</p>';
+      const list = Core.listings(l), extra = list.filter(q => q.extra).length;
+      $('found').innerHTML = list.map(q => { const n = q.longname || q.shortname || q.symbol; return `<button class="row plain" data-act="open" data-s="${esc(q.symbol)}" data-n="${esc(n)}"${q.extra ? ' hidden' : ''}><span><span class="n">${esc(n)}</span><small>${esc([kinds[q.quoteType] || q.typeDisp, q.exchDisp && place(q)].filter(Boolean).join(', '))}</small></span><small>${esc(q.symbol)}</small></button>`; }).join('') + (extra ? `<button class="more" data-act="more-found">Voir plus (autres bourses)</button>` : '') || '<p class="note">Aucun résultat. Essaie le code de la valeur ou son nom complet.</p>';
     } catch { if (still()) $('found').innerHTML = '<p class="note">Recherche impossible. Vérifie ta connexion.</p>'; }
   }, 350);
 }
@@ -803,6 +805,7 @@ const ACT = {
     goBack(); go('wallet'); toast('Import terminé, recherche des cours…'); loadWallet().then(() => { tx = Core.reconcile(tx, file, keyOf); save('tx', tx); takeTrades(); share(); if (!sheet) render(); }); if (N && conf.remind) N.askNotif();
   },
   listen: openListen, allow: () => N && N.allowListening(), 'app-info': () => N && N.appInfo(), complete: d => openComplete(d.id),
+  'more-values': () => { sheet.more = true; drawValues(); }, 'more-found': (d, b) => { $('found').querySelectorAll('[hidden]').forEach(r => r.hidden = false); b.remove(); },
   value: d => { sheet.v = sheet.list.find(v => v.s === d.s); drawValues(); },
   ignore: d => { dropTrade(d.id); takeTrades(); goBack(); render(); },
   'move-tx': d => openMove(d.id),
