@@ -270,7 +270,11 @@ const Core = {
   // Courbe d'une seule valeur (voir curve) -> prix d'une part en euros depuis l'achat. Après une revente totale, on repart du rachat.
   since(rows) {
     const l = rows.filter(r => r.own);
-    return l.slice(l.findLastIndex(r => !(r.q > 0)) + 1).map(r => ({ d: r.d, p: r.v / r.q, buy: r.flow > 0 }));
+    // avg : prix moyen payé à ce moment-là, frais compris. L'achat de départ est placé à ce prix, pas au cours Yahoo : la courbe part de 0 %
+    return l.slice(l.findLastIndex(r => !(r.q > 0)) + 1).map((r, i) => {
+      const avg = r.cost > 0 ? r.cost / r.q : null, buy = r.flow > 0;
+      return { d: r.d, p: !i && buy && avg ? avg : r.v / r.q, buy, avg };
+    });
   },
   // Même argent, mêmes jours, mais tout dans l'ETF ; une vente y reprend la même part. Gains comptés depuis le jour numéro "from".
   versus(rows, from) {

@@ -203,7 +203,7 @@ function sinceBuy(p, { H, start, now }) {
   const l = Core.since(Core.curve(tx.filter(t => keyOf(t) === p.key), keyOf, H, ETF, start, now)), close = l[0]?.d.slice(0, 10) >= start;
   if (close && !fine.t && !fineFail) return null;
   // Achat ancien : un point par jour suffit
-  const pts = l.filter((r, i) => close || !i || i === l.length - 1 || l[i + 1].d.slice(0, 10) !== r.d.slice(0, 10)).map(r => [msOf(r.d) / 1e3, r.p, daily(r.d)]);
+  const pts = l.filter((r, i) => close || !i || i === l.length - 1 || l[i + 1].d.slice(0, 10) !== r.d.slice(0, 10)).map(r => [msOf(r.d) / 1e3, r.p, daily(r.d), r.avg]);
   return { pts, buys: l.filter(r => r.buy).map(r => msOf(r.d) / 1e3), p: l.at(-1)?.p, prev: p.cost > 0 ? p.cost / p.q : null, c: 'EUR' };
 }
 // Petites courbes sous "Mes positions"
@@ -800,7 +800,7 @@ async function buy(d, b) {
 function drawChart(q, r) {
   const box = $('d-chart'), W = box.clientWidth || 360, H = 240, L = 16, R = 62, T = 48, B = 24, pts = q.pts, buy = r === 'buy', based = buy || r === '1d';
   if (pts.length < 2) { box.innerHTML = '<p class="note">Pas encore assez de cours pour tracer la courbe.</p>'; return; }
-  const v = pts.map(p => p[1]).concat(based && q.prev ? q.prev : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
+  const v = pts.map(p => p[1]).concat(based && q.prev ? q.prev : [], buy ? pts.map(p => p[3]).filter(Boolean) : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   // Sur 1 jour, l'axe couvre toute la séance ; ailleurs, les jours fermés sont sautés
   const t0 = pts[0][0], day1 = r === '1d', t1 = day1 ? Math.max(q.end > t0 ? q.end : 0, pts.at(-1)[0]) : 0;
   const X = i => L + (W - L - R) * (day1 ? (pts[i][0] - t0) / (t1 - t0) : i / (pts.length - 1)), Y = x => T + (H - T - B) * (1 - (x - lo) / k);
@@ -808,7 +808,9 @@ function drawChart(q, r) {
   const when = t => { t *= 1e3; return buy ? short ? hm(t) : day(t, long ? { month: 'short', year: 'numeric' } : undefined) : r === '1d' ? hm(t) : r === '5d' ? day(t, { weekday: 'short', day: 'numeric' }) : r === '1mo' ? day(t) : day(t, { month: 'short', year: 'numeric' }); };
   const full = (t, close) => buy ? day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' }) + (close ? '' : ' à ' + hm(t * 1e3)) : r === '1d' ? hm(t * 1e3) : r === '5d' ? day(t * 1e3) + ' ' + hm(t * 1e3) : day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' });
   const grid = [lo, (lo + hi) / 2, hi].map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${price(g)}</text>`).join('');
-  const base = based && q.prev ? `<path d="M${L} ${Y(q.prev)}H${W - R}" stroke="var(--mute)" stroke-width="${buy ? 1.6 : 1}" stroke-dasharray="${buy ? '5 4' : '2 4'}"/>` : '';
+  // Depuis l'achat : la ligne du prix payé change de niveau à chaque nouvel achat
+  const paid = buy ? pts.map((p, i) => p[3] ? (i && pts[i - 1][3] ? `H${X(i).toFixed(1)}V` : `M${X(i).toFixed(1)} `) + Y(p[3]).toFixed(1) : '').join('') : '';
+  const base = based && q.prev ? `<path fill="none" d="${paid || `M${L} ${Y(q.prev)}H${W - R}`}" stroke="var(--mute)" stroke-width="${buy ? 1.6 : 1}" stroke-dasharray="${buy ? '5 4' : '2 4'}"/>` : '';
   // Un rond à chaque achat
   const dots = [...new Set((q.buys || []).map(t => Math.max(0, pts.findIndex(p => p[0] >= t))))].map(i => `<circle cx="${X(i).toFixed(1)}" cy="${Y(pts[i][1]).toFixed(1)}" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/>`).join('');
   const mid = Math.floor((pts.length - 1) / 2);
@@ -821,9 +823,9 @@ function drawChart(q, r) {
     const x = e.clientX - box.getBoundingClientRect().left;
     let i = 0; for (let j = 1; j < pts.length; j++) if (Math.abs(X(j) - x) < Math.abs(X(i) - x)) i = j;
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(pts[i][1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
-    // Même référence que le pourcentage du haut : veille, ou début de la période
-    const g = Core.pct(pts[i][1], q.prev ?? pts[0][1]);
-    tip.innerHTML = `${price(pts[i][1])} <b class="${cls(g)}">${signed(g)} %</b><small>${esc(full(pts[i][0], pts[i][2]))}</small>`; tip.hidden = false;
+    // Même référence que le pourcentage du haut : veille, début de la période, ou prix moyen payé à ce moment-là
+    const g = Core.pct(pts[i][1], buy && pts[i][3] || (q.prev ?? pts[0][1]));
+    tip.innerHTML = `${price(pts[i][1])} <b class="${cls(g)}">${signed(g)} %</b><small>${esc(full(pts[i][0], pts[i][2]))}${buy && !i ? ', ton achat' : ''}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };

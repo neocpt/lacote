@@ -136,7 +136,7 @@ test("prix d'une part depuis l'achat", () => {
   const W = H('EUR', 1, 1, 1, 1), f = (tx, h) => C.since(C.curve(tx, K, { W, ...h }, 'W')), p = r => r.map(x => x.p).join();
   // Deux achats et une vente partielle : la courbe suit le cours, pas la quantité ; chaque achat est marqué
   let r = f([T(2, 'A', 10, -101), T(3, 'A', 5, -60), T(4, 'A', -3, 45)], { A: H('EUR', 9, 10, 12, 15) });
-  eq(p(r), '10,12,15'); eq(r.map(x => x.buy).join(), 'true,true,false'); eq(r[0].d, '2026-01-02T23:59');
+  eq(p(r), '10.1,12,15'); eq(r.map(x => x.buy).join(), 'true,true,false'); eq(r[0].d, '2026-01-02T23:59');
   eq(p(f([T(1, 'U', 4, -40)], { U: H('USD', 20, 20, 22, 22), 'EURUSD=X': H('USD', 2, 2, 2, 1) })), '10,10,11,22');
   // Tout revendu puis racheté : on repart du rachat. Tout vendu : rien à tracer
   eq(p(f([T(1, 'A', 1, -9), T(2, 'A', -1, 10), T(3, 'A', 2, -24)], { A: H('EUR', 9, 10, 12, 15) })), '12,15');
@@ -193,4 +193,11 @@ test('marché ouvert ou fermé', () => {
   eq(C.isOpen({ ...q, t: s - 60000 }, s + 600), true);                        // premier échange pas encore reçu
   eq(C.isOpen({ ...q, t: s - 60000 }, s + 7200), false);                      // jour férié
   eq(C.isOpen({ ...q, type: 'CRYPTOCURRENCY' }, e + 90000), true); eq(C.isOpen(null, s), false);
+});
+test("la courbe depuis l'achat part du prix payé", () => {
+  const W = H('EUR', 1, 1, 1, 1), f = tx => C.since(C.curve(tx, K, { W, A: H('EUR', 9, 10, 12, 15) }, 'W')), pc = r => r.map(x => C.pct(x.p, x.avg).toFixed(2)).join();
+  // 1 € de frais sur 10 € : 0 % à l'achat, puis le vrai gain
+  let r = f([T(2, 'A', 1, -11)]); eq(r[0].p, 11); eq(pc(r), '0.00,9.09,36.36');
+  // Deuxième achat : le prix moyen change, le départ reste à 0 %
+  r = f([T(2, 'A', 1, -11), T(3, 'A', 1, -13)]); eq(r.map(x => x.avg).join(), '11,12,12'); eq(pc(r), '0.00,0.00,25.00');
 });
