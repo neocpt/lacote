@@ -110,12 +110,21 @@ const Core = {
     const E = NUM + ' ?(?:€|eur\\b)', E2 = '(?:€|eur) ?' + NUM, any = p => [p + E, p + E2];
     const q = at(NUM + ' ?(?:x\\b|×|parts?\\b|actions?\\b|titres?\\b|shares?\\b|stuck\\b|aktien?\\b|anteile?\\b|units?\\b|unites?\\b)', '\\bx ?' + NUM);
     const price = at(...any('(?:\\ba|au (?:prix|cours) (?:moyen )?de|\\bat|\\bzu|zum (?:preis|kurs) von|@|\\bprix[^\\d€]{0,20}|\\bprice[^\\d€]{0,20}|\\bkurs[^\\d€]{0,20}) ?'), ...any('').map(r => r + ' ?(?:par|per|pro|/) ?(?:part|action|titre|share|stuck|aktie|unit)'));
-    const total = at(...any('(?:\\bpour|\\bfor|\\bfur|montant[^\\d€]{0,15}|total[^\\d€]{0,15}|amount[^\\d€]{0,15}) ?')) || (price ? null : at(...any('')));
+    const total = at(...any('(?:\\bpour|\\bfor|\\bfur|montant[^\\d€]{0,15}|\\btotal\\b[^\\d€]{0,15}|amount[^\\d€]{0,15}) ?')) || (price ? null : at(...any('')));
     if (!done && !(dir && q)) return null;
     const isin = (all.match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/) || [''])[0], ok = x => !x || x.sure && x.v > 0;
     const agree = !(q && price && total) || Math.abs(q.v * price.v / total.v - 1) < .05;
     return { dir, q: q?.v || 0, price: price?.v || 0, total: total?.v || 0, isin, sure: !!(done && dir && q && (price || total) && ok(q) && ok(price) && ok(total) && agree) };
   },
+  // Ce qui reste d'une notification sans les chiffres ni les mots courants : sans doute le nom de la valeur, sinon ''
+  guess(title, text) {
+    const common = /^(l|d|a|au|aux|de|des|du|la|le|les|un|une|et|en|dans|sur|par|pour|ton|ta|tes|votre|vos|ete|est|sont|avec|tu|as|vous|avez|achat|achats|achete|achetes|vente|ventes|vendu|vendus|ordre|ordres|execute|executes|executee|executees|execution|action|actions|part|parts|titre|titres|prix|cours|moyen|montant|total|investi|investis|plan|epargne|programme|limite|marche|stop|reussi|reussie|trade|republic|eur|euro|euros|x|the|your|you|of|at|for|to|has|have|been|was|is|and|in|order|orders|executed|buy|bought|sell|sold|sale|purchase|share|shares|price|amount|invested|savings|saveback|round|up|limit|market|filled|der|die|das|dein|deine|zu|zum|fur|von|wurde|wurden|kauf|gekauft|verkauf|verkauft|ausgefuhrt|stuck|aktie|aktien|anteile|preis|kurs|sparplan|order)$/;
+    const seen = new Set();
+    return (title + ' ' + text).replace(/[€$£×@:;!?()"«»•·|/]|[.,](?=\s|$)/g, ' ').replace(/(^|\s)[dl]['’]/gi, '$1').split(/\s+/)
+      .filter(w => { const f = Core.fold(w); return /\p{L}/u.test(w) && !common.test(f) && !seen.has(f) && seen.add(f); }).slice(0, 5).join(' ');
+  },
+  // Prix par part trop loin du cours : sans doute une autre valeur
+  far(paid, now) { return !!(paid > 0 && now > 0) && Math.abs(paid / now - 1) >= .3; },
   // Valeurs connues citées dans un texte ; un nom contenu dans un autre nom cité ne compte pas
   named(text, list) {
     const t = ' ' + Core.fold(text).replace(/[^a-z0-9&]+/g, ' ') + ' ', hit = new Map();

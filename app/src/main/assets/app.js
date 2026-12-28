@@ -261,7 +261,10 @@ const listening = () => !!N && N.listening();
 const dropTrade = id => N ? N.dropTrade(id) : save('trn', load('trn', []).filter(x => x.id !== id));
 const knownValues = () => [...wallet().held.map(p => ({ s: p.key, n: p.n })), ...watch.map(w => ({ s: w.s, n: w.n }))].filter((x, i, l) => l.findIndex(y => y.s === x.s) === i);
 const titleKey = x => Core.fold(x.title + ' ' + x.text).replace(/[\d.,]+/g, '').replace(/\s+/g, ' ').trim();
-const addTrade = (id, t, v, dir, q, cash) => { tx.push({ id, d: new Date(t).toISOString(), i: v.i || '', s: v.s, n: v.n, a: '', src: 'tn', k: 't', q: dir * q, cash: -dir * cash }); save('tx', tx); dropTrade(id); };
+// m : texte de la notification, gardé pour pouvoir changer d'action plus tard
+const addTrade = (x, v, dir, q, cash) => { tx.push({ id: x.id, d: new Date(x.t).toISOString(), i: v.i || '', s: v.s, n: v.n, a: '', src: 'tn', k: 't', q: dir * q, cash: -dir * cash, m: [x.title, x.text] }); save('tx', tx); dropTrade(x.id); };
+// Cours actuel en euros, 0 si inconnu
+const inEuro = s => { const q = Q[s], f = q && Core.fx(q.c), rate = f && (f.fx ? Q[f.fx]?.p : 1); return rate && q.p != null ? q.p / rate / f.k : 0; };
 // Ajoute ce qui est clair, met le reste dans "todo" pour que l'utilisateur complète
 function takeTrades() {
   let added = 0; todo = [];
@@ -273,10 +276,14 @@ function takeTrades() {
     const known = knownValues(), hits = owned ? [{ s: owned, n: known.find(k => k.s === owned)?.n || r.isin }] : r.isin ? [] : Core.named(all, known);
     const v = hits.length === 1 ? hits[0] : null, cash = r.total || r.q * r.price;
     // Prix très loin du cours : sans doute mal lu
-    const quote = v && Q[v.s], f = quote && Core.fx(quote.c), rate = f && (f.fx ? Q[f.fx]?.p : 1), now = rate ? quote.p / rate / f.k : 0;
+    const now = v ? inEuro(v.s) : 0, unit = r.price || (r.q ? cash / r.q : 0);
     const held = v && wallet().held.find(p => p.key === v.s)?.q || 0;
-    if (r.sure && v && now && Math.abs(cash / r.q / now - 1) < .3 && (r.dir > 0 || r.q <= held + 1e-6)) { addTrade(x.id, x.t, v, r.dir, r.q, cash); added++; }
-    else todo.push({ ...x, r, hits: hits.length ? hits : alias[titleKey(x)] ? [alias[titleKey(x)]] : [] });
+    if (r.sure && v && now && !Core.far(cash / r.q, now) && (r.dir > 0 || r.q <= held + 1e-6)) { addTrade(x, v, r.dir, r.q, cash); added++; }
+    else {
+      // Un choix passé ne ressert que si le texte cite un nom et que le prix colle
+      const old = Core.guess(x.title, x.text) && alias[titleKey(x)];
+      todo.push({ ...x, r, hits: hits.length ? hits : old && !Core.far(unit, inEuro(old.s)) ? [old] : [] });
+    }
   }
   if (added) { share(); toast(added > 1 ? added + ' opérations ajoutées au portefeuille' : 'Opération ajoutée au portefeuille'); }
 }
@@ -292,19 +299,39 @@ function openListen() {
     <button class="btn wide${on ? ' soft' : ''}" data-act="allow">${on ? "Retirer l'accès" : "Donner l'accès"}</button>
     ${on ? '' : `<details><summary>Android refuse l'accès ?</summary><ol class="steps"><li>Essaie une première fois avec le bouton ci-dessus.</li><li>Ouvre la fiche de La Cote avec le bouton ci-dessous.</li><li>Touche les trois points en haut à droite, puis « Autoriser les paramètres restreints ».</li><li>Reviens ici et recommence.</li></ol><button class="btn wide soft" data-act="app-info">Ouvrir la fiche de La Cote</button></details>`}`);
 }
-function openComplete(id) {
-  const x = todo.find(t => t.id === id); if (!x) return;
+// Corriger une opération rangée dans la mauvaise valeur
+function openMove(id) {
+  const t = tx.find(t => t.id === id); if (!t) return;
+  const q = Math.abs(t.q), cash = Math.abs(t.cash);
+  openComplete(id, { id, t: Date.parse(t.d), title: t.m?.[0] || `${t.q > 0 ? 'Achat' : 'Vente'} du ${day(Date.parse(t.d), { day: 'numeric', month: 'long' })}`, text: t.m?.[1] || `Rangé dans ${t.n}`, old: t, name: t.m ? Core.guess(...t.m) : '', r: { dir: Math.sign(t.q), q, price: 0, total: cash }, hits: [] });
+}
+function openComplete(id, x = todo.find(t => t.id === id)) {
+  if (!x) return;
   const r = x.r, unit = r.price || (r.q && r.total ? r.total / r.q : 0), show = v => v ? String(+v.toFixed(6)).replace('.', ',') : '';
-  showSheet({ kind: 'complete', x, v: x.hits.length === 1 ? x.hits[0] : null }, 'Compléter', `<p class="trend"><b>${esc(x.title)}</b><br>${esc(x.text)}</p>
+  showSheet({ kind: 'complete', x, v: x.hits.length === 1 ? x.hits[0] : null, unit }, x.old ? "Changer d'action" : 'Compléter', `<p class="trend"><b>${esc(x.title)}</b><br>${esc(x.text)}</p>
     <h3>Quelle valeur ?</h3><div class="chips wrap" id="tn-v"></div>
     <form class="add" id="tn-find"><input class="field" id="tn-n" autocomplete="off" placeholder="Autre valeur : nom ou ISIN" aria-label="Chercher une valeur"><button class="btn">Chercher</button></form>
     <h3>L'opération</h3><form class="grid" id="tn-form"><select class="field" id="tn-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1"${r.dir < 0 ? ' selected' : ''}>Vente</option></select>
       <input class="field" id="tn-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts" value="${show(r.q)}">
       <input class="field" id="tn-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros" value="${show(unit)}">
-      <input class="field" id="tn-t" inputmode="decimal" autocomplete="off" placeholder="ou montant total en €" aria-label="Montant total en euros" value="${unit ? '' : show(r.total)}"><button class="btn">Ajouter au portefeuille</button></form>
-    <button class="btn wide soft" data-act="ignore" data-id="${esc(id)}">Ce n'est pas un achat ou une vente</button>`);
-  sheet.list = x.hits.length ? x.hits : knownValues();
+      <input class="field" id="tn-t" inputmode="decimal" autocomplete="off" placeholder="ou montant total en €" aria-label="Montant total en euros" value="${unit ? '' : show(r.total)}"><button class="btn">${x.old ? 'Enregistrer' : 'Ajouter au portefeuille'}</button></form>
+    ${x.old ? '' : `<button class="btn wide soft" data-act="ignore" data-id="${esc(id)}">Ce n'est pas un achat ou une vente</button>`}`);
+  // Les valeurs dont le cours est trop loin du prix payé ne sont pas proposées
+  sheet.list = x.hits.length ? x.hits : knownValues().filter(v => v.s !== (x.old && keyOf(x.old)) && !Core.far(unit, inEuro(v.s)));
   drawValues();
+  const name = x.old ? x.name : Core.guess(x.title, x.text);
+  if (!x.hits.length && name) { $('tn-n').value = name; findValues(name, true); }
+}
+async function findValues(name, quiet) {
+  const cur = sheet;
+  try {
+    const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=10&newsCount=0&q=' + encodeURIComponent(name))).quotes || []).filter(q => q.symbol && /EQUITY|ETF|MUTUALFUND|CRYPTOCURRENCY/.test(q.quoteType));
+    if (sheet !== cur) return;
+    if (!l.length) return quiet || toast('Aucune valeur trouvée');
+    // Paris d'abord : c'est aussi la cotation retenue lors d'un import
+    l.sort((a, b) => b.symbol.endsWith('.PA') - a.symbol.endsWith('.PA'));
+    sheet.list = l.map(q => ({ s: q.symbol, n: (q.longname || q.shortname || q.symbol) + ' (' + q.symbol + ')', name: q.longname || q.shortname || q.symbol })); sheet.v = null; drawValues();
+  } catch { if (!quiet) toast('Recherche impossible pour le moment'); }
 }
 const drawValues = () => { $('tn-v').innerHTML = sheet.list.map(v => `<button class="chip" data-act="value" data-s="${esc(v.s)}" aria-pressed="${sheet.v?.s === v.s}">${esc(v.n)}</button>`).join('') || '<p class="note">Cherche la valeur ci-dessous.</p>'; };
 function openImport() {
@@ -347,7 +374,7 @@ function renderPosition() {
       <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div></dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
       <input class="field" id="tx-d" type="date" aria-label="Date" value="${new Date().toLocaleDateString('sv')}" max="${new Date().toLocaleDateString('sv')}"><input class="field" id="tx-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts"><input class="field" id="tx-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros"><button class="btn">Enregistrer</button></form>
-      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}</small></span><button class="link" data-act="del-tx" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
+      ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}</small></span><button class="link" data-act="move-tx" data-id="${esc(t.id)}">Changer</button><button class="link" data-act="del-tx" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
 }
 
 /* ---------- Articles ---------- */
@@ -755,6 +782,7 @@ const ACT = {
   listen: openListen, allow: () => N && N.allowListening(), 'app-info': () => N && N.appInfo(), complete: d => openComplete(d.id),
   value: d => { sheet.v = sheet.list.find(v => v.s === d.s); drawValues(); },
   ignore: d => { dropTrade(d.id); takeTrades(); goBack(); render(); },
+  'move-tx': d => openMove(d.id),
   'del-tx': d => { tx = tx.filter(t => t.id !== d.id); save('tx', tx); share(); renderPosition(); },
   'wipe-ask': (d, b) => { b.dataset.act = 'wipe'; b.textContent = 'Confirmer : tout effacer'; },
   wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; save('tx', tx); save('txTime', 0); hist = noHist; save('hist', hist); share(); toast('Portefeuille effacé'); openSettings(); },
@@ -821,12 +849,7 @@ document.addEventListener('submit', async e => {
   }
   if (e.target.id === 'tn-find') {
     const v = $('tn-n').value.trim(); if (!v) return;
-    try {
-      const l = (JSON.parse(await get('https://query1.finance.yahoo.com/v1/finance/search?quotesCount=10&newsCount=0&q=' + encodeURIComponent(v))).quotes || []).filter(q => q.symbol && /EQUITY|ETF|MUTUALFUND|CRYPTOCURRENCY/.test(q.quoteType));
-      if (sheet?.kind !== 'complete') return;
-      if (!l.length) return toast('Aucune valeur trouvée');
-      sheet.list = l.map(q => ({ s: q.symbol, n: (q.longname || q.shortname || q.symbol) + ' (' + q.symbol + ')', name: q.longname || q.shortname || q.symbol })); sheet.v = null; drawValues();
-    } catch { toast('Recherche impossible pour le moment'); }
+    await findValues(v);
   }
   if (e.target.id === 'tn-form') {
     const { x, v } = sheet, n = Core.number($('tn-q').value), p = Core.number($('tn-p').value), total = Core.number($('tn-t').value), dir = +$('tn-k').value;
@@ -834,8 +857,20 @@ document.addEventListener('submit', async e => {
     if (!n || !(p || total)) return toast('Remplis le nombre de parts et le prix');
     if (dir < 0 && n > (wallet().held.find(h => h.key === v.s)?.q || 0) + 1e-6) return toast('Tu ne peux pas vendre plus que ce que tu as');
     const val = { s: v.s, n: v.name || v.n };
-    if (titleKey(x)) { alias[titleKey(x)] = val; save('alias', alias); }
-    addTrade(x.id, x.t, val, dir, n, p ? n * p : total); takeTrades(); goBack(); render(); toast('Portefeuille mis à jour'); loadWallet();
+    // Prix très loin du cours : on demande de confirmer
+    const cur = sheet, cash = p ? n * p : total;
+    if (!Q[v.s]) await fetchQuotes([v.s]);
+    if (sheet !== cur) return;
+    const now = inEuro(v.s), check = v.s + '|' + cash / n;
+    if (Core.far(cash / n, now) && sheet.sure !== check) { sheet.sure = check; return toast(`${val.n} cote ${nf(now, 2)} €, pas ${nf(cash / n, 2)} €. Si c'est bien la bonne action, touche encore le bouton.`); }
+    if (Core.guess(x.title, x.text) && !x.old) { alias[titleKey(x)] = val; save('alias', alias); }
+    if (x.old) {
+      const bad = keyOf(x.old);
+      for (const k in alias) if (alias[k].s === bad) delete alias[k];
+      save('alias', alias);
+      Object.assign(tx.find(t => t.id === x.id), { s: val.s, n: val.n, i: '', q: dir * n, cash: -dir * cash }); save('tx', tx);
+    } else addTrade(x, val, dir, n, cash);
+    takeTrades(); goBack(); render(); toast('Portefeuille mis à jour'); loadWallet();
   }
   if (e.target.id === 'feed-form') {
     let u = $('feed-url').value.trim();

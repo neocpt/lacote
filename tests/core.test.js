@@ -76,6 +76,14 @@ test('notifications Trade Republic', () => {
   eq(N('Achat exécuté', '2 actions Airbus à 200 €, total 900 €').endsWith('false'), true);
   for (const [a, b] of [['Ordre annulé', "Achat de 2 actions Airbus"], ["Plan d'épargne", 'Ton plan de 50 € sera exécuté demain'], ['Airbus', '+5 % aujourd’hui'], ['Ordre créé', "Ton ordre n'est pas exécuté"]]) eq(C.tradeNotif(a, b), null);
 });
+test('nom de la valeur dans une notification', () => {
+  eq(C.guess('Ordre exécuté', "Achat de 0,4014 action TotalEnergies à 79,72 €"), 'TotalEnergies'); eq(C.guess('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"), 'Airbus');
+  eq(C.guess('Order executed', 'You bought 0.25 shares of NVIDIA at €126.10'), 'NVIDIA'); eq(C.guess('Ordre exécuté', "Ton ordre d'achat de 5 actions a été exécuté à 13,20 €"), '');
+  eq(C.guess("Plan d'épargne exécuté", '50 € investis dans MSCI World'), 'MSCI World');
+  // « Total » dans TotalEnergies n'est pas le mot « total »
+  const r = C.tradeNotif('Ordre exécuté', 'Achat de 0,4014 action TotalEnergies à 79,72 €'); eq([r.q, r.price, r.total, r.sure].join('|'), '0.4014|79.72|0|true');
+  eq(C.far(79.72, 12.7), true); eq(C.far(79.72, 79.66), false); eq(C.far(79.72, 0), false);
+});
 test('valeur citée et import qui remplace les notifications', () => {
   const l = [{ s: 'A', n: 'Airbus SE' }, { s: 'M', n: 'MSCI World' }, { s: 'E', n: 'MSCI World ESG' }];
   eq(C.named('Achat Airbus exécuté', l).map(x => x.s).join(), 'A'); eq(C.named('Achat MSCI World ESG', l).map(x => x.s).join(), 'E'); eq(C.named('Airbusiness', l).length, 0);
