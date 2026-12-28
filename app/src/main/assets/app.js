@@ -56,6 +56,8 @@ const cls = x => x > 0 ? 'up' : x < 0 ? 'down' : '';
 const unit = c => ({ EUR: '€', USD: '$', GBP: '£', JPY: '¥', GBp: 'pence' }[c] || c);
 const hm = t => new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 const day = (t, o = { day: 'numeric', month: 'short' }) => new Date(t).toLocaleDateString('fr-FR', o);
+// L'année n'est écrite que si ce n'est pas celle en cours
+const dayYear = t => new Date(t).getFullYear() === new Date().getFullYear() ? undefined : { day: 'numeric', month: 'short', year: 'numeric' };
 const sameDay = t => new Date(t).toDateString() === new Date().toDateString();
 const ago = t => {
   if (!t) return '';
@@ -167,7 +169,7 @@ async function loadHistory() {
   if (!histFail) loadFine();
   histBusy = false; histAt = histFail ? Date.now() + 3e4 : 0;
   if (!histFail && tx.length) save('hist', hist);
-  if (tab === 'wallet' && !sheet) render();
+  if (tab === 'wallet' && !sheet) render(); else if (sheet?.range === 'buy') showSince(true);
 }
 // Dernier mois : un cours tous les quarts d'heure
 const FINE = 31, fineFrom = () => Core.stamp(Date.now() - FINE * 864e5).slice(0, 10);
@@ -184,7 +186,33 @@ async function loadFine() {
   }));
   fineBusy = false;
   if (fineFail) fineAt = Date.now() + 3e4; else fine = { t: Date.now(), H };
-  if (tab === 'wallet' && !sheet) renderCurve();
+  if (tab === 'wallet' && !sheet) renderCurve(); else if (sheet?.range === 'buy') showSince(true);
+}
+const histReady = () => hist.day === today() && !histNeed().length;
+// Cours passés prêts pour Core.curve. Dernier point : le cours affiché dans le reste de l'appli
+function series() {
+  const now = Core.stamp(Date.now()), start = fineFrom();
+  return { now, start, H: Object.fromEntries(Object.entries(hist.H).map(([s, h]) => [s, h.pts.length ? { ...h, pts: Core.blend(h.pts, fine.H[s], start, now, Q[s]?.p) } : h])) };
+}
+// Moment d'un point de courbe ; une clôture (23:59) est placée à midi pour garder le bon jour partout
+const daily = d => d.endsWith('T23:59'), msOf = d => Date.parse(daily(d) ? d.slice(0, 10) + 'T12:00Z' : d + 'Z');
+/* Courbe d'une action depuis son achat, en euros. prev : prix d'achat moyen. null : cours récents pas encore chargés */
+function sinceBuy(p, { H, start, now }) {
+  const l = Core.since(Core.curve(tx.filter(t => keyOf(t) === p.key), keyOf, H, ETF, start, now)), close = l[0]?.d.slice(0, 10) >= start;
+  if (close && !fine.t && !fineFail) return null;
+  // Achat ancien : un point par jour suffit
+  const pts = l.filter((r, i) => close || !i || i === l.length - 1 || l[i + 1].d.slice(0, 10) !== r.d.slice(0, 10)).map(r => [msOf(r.d) / 1e3, r.p, daily(r.d)]);
+  return { pts, buys: l.filter(r => r.buy).map(r => msOf(r.d) / 1e3), p: l.at(-1)?.p, prev: p.cost > 0 ? p.cost / p.q : null, c: 'EUR' };
+}
+// Petites courbes sous "Mes positions"
+function drawMinis(data) {
+  const held = wallet().held;
+  document.querySelectorAll('#tab-wallet .mini').forEach(box => {
+    const p = held.find(x => x.key === box.dataset.k), q = p && sinceBuy(p, data); if (!q) return;
+    const n = q.pts.length, step = Math.ceil(n / 160);
+    box.innerHTML = n < 2 ? '<small>La courbe commencera avec les prochains cours.</small>' : path(q.pts.filter((x, i) => i % step === 0 || i === n - 1), 360, 56, 4, q)
+      + `<small>${q.buys.length > 1 ? 'Premier achat' : 'Acheté'} le ${esc(day(q.pts[0][0] * 1e3, dayYear(q.pts[0][0] * 1e3)))}${q.prev ? `, ${q.buys.length > 1 ? 'prix moyen ' : 'à '}${euro(q.prev)}` : ''}</small>`;
+  });
 }
 // Code, bouton, texte, nombre de jours
 const PERIODS = [['1d', '1 j', '1 jour', 1], ['1w', '1 sem.', '1 semaine', 7], ['1m', '1 mois', '1 mois', 30], ['6m', '6 mois', '6 mois', 182], ['1y', '1 an', '1 an', 365], ['all', 'Tout', '', 0]];
@@ -192,9 +220,9 @@ function renderCurve() {
   const box = $('w-curve'); if (!box) return;
   const note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
   loadHistory();
-  if (hist.day !== today() || histNeed().length) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
-  // Dernier point : le cours affiché dans le reste de l'appli
-  const now = Core.stamp(Date.now()), start = fineFrom(), H = Object.fromEntries(Object.entries(hist.H).map(([s, h]) => [s, h.pts.length ? { ...h, pts: Core.blend(h.pts, fine.H[s], start, now, Q[s]?.p) } : h]));
+  if (!histReady()) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
+  const data = series(), { now, start, H } = data;
+  drawMinis(data);
   const ops = pick.size ? tx.filter(t => pick.has(keyOf(t))) : tx;
   const all = Core.curve(ops, keyOf, H, ETF, start, now);
   if (all.length < 2) return note(all.length ? 'La courbe commencera avec les prochains cours.' : "Pas d'historique de cours pour tes valeurs.");
@@ -220,7 +248,7 @@ function drawCurve(pts, versus, oneDay, ref = "Prix d'achat") {
   const box = $('w-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2]]), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   const X = i => L + (W - L - R) * i / (pts.length - 1), Y = x => T + (H - T - B) * (1 - (x - lo) / k), eu = x => conf.hide ? '•••' : (versus ? signed(x, k < 10 ? 2 : 0) : nf(x, k < 10 ? 2 : 0)) + ' €';
   const line = n => pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[n]).toFixed(1)).join('');
-  const ms = d => Date.parse(d.endsWith('T23:59') ? d.slice(0, 10) + 'T12:00Z' : d + 'Z'), long = ms(pts.at(-1)[0]) - ms(pts[0][0]) > 200 * 864e5;
+  const ms = msOf, long = ms(pts.at(-1)[0]) - ms(pts[0][0]) > 200 * 864e5;
   const same = oneDay || day(ms(pts[0][0])) === day(ms(pts.at(-1)[0])), when = d => same && !d.endsWith('T23:59') ? hm(ms(d)) : day(ms(d), long ? { month: 'short', year: 'numeric' } : undefined);
   box.setAttribute('aria-label', conf.hide ? 'Courbe du portefeuille' : `Courbe du portefeuille, de ${eu(pts[0][1])} à ${eu(pts.at(-1)[1])}`);
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${(hi > lo ? [lo, (lo + hi) / 2, hi] : [lo]).map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${eu(g)}</text>`).join('')}
@@ -317,10 +345,10 @@ function renderWallet() {
       ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
       <button class="ic" data-act="hide" aria-pressed="${conf.hide}" aria-label="Masquer les montants"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>${conf.hide ? '<path d="M4 20L20 4"/>' : '<circle cx="12" cy="12" r="2.8"/>'}</svg></button></div>
     <h3>Évolution</h3><div id="w-curve"></div>
-    ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte de chaque action depuis le premier achat.</p>' : ''}` + w.held.map(p => {
+    ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix payé. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
       const share = p.value == null || !full.value ? 0 : p.value / full.value * 100;
-      return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${cashed(p)}</span>
-        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span><span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
+      return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${cashed(p)}</span>
+        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
     }).join('')
     + (w.sold.length ? '<h3>Déjà revendues</h3>' + w.sold.map(p => `<button class="row plain" data-act="open" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>Tout vendu</small></span><span class="v">${sinceStart(p)}</span></button>`).join('') : '')
     + (w.missing ? `<p class="note">${w.missing > 1 ? w.missing + ' positions ne sont pas comptées' : "Une position n'est pas comptée"} dans le total, faute de cours.</p>` : '')
@@ -445,6 +473,8 @@ window.onFile = text => {
 // "Ma position" dans la fiche d'une valeur
 function renderPosition() {
   const s = sheet.s, p = wallet().held.find(p => p.key === s), notes = tx.filter(t => t.src !== 'tr' && keyOf(t) === s);
+  $('d-since').hidden = !p || !Q[s];
+  if (sheet.range === 'buy') $('d-since').hidden ? loadRange('1d') : showSince(true);
   $('d-pos').innerHTML = (p ? `<h3>Ma position</h3><dl class="facts"><div><dt>Quantité</dt><dd>${parts(p.q)}</dd></div><div><dt>Prix d'achat moyen</dt><dd>${p.cost > 0 ? euro(p.cost / p.q) : 'Inconnu'}</dd></div>
       <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div></dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
@@ -620,13 +650,13 @@ window.goBack = () => {
 };
 const RANGES = [['1d', '1 j', '5m'], ['5d', '5 j', '30m'], ['1mo', '1 mois', '1d'], ['1y', '1 an', '1d'], ['5y', '5 ans', '1wk']];
 const starBtn = s => { const on = watch.some(w => w.s === s); return `<button class="ic${on ? ' on' : ''}" data-act="star" aria-pressed="${on}" aria-label="Suivre cette valeur"><svg viewBox="0 0 24 24"><path d="M12 4l2.5 5.2 5.7.8-4.1 4 1 5.6L12 17l-5.1 2.6 1-5.6-4.1-4 5.7-.8z"/></svg></button>`; };
-window.openSymbol = (s, name) => {
+window.openSymbol = (s, name, r) => {
   const n = NAMES[s] || watch.find(w => w.s === s)?.n || name || nameOf(s);
   showSheet({ kind: 'stock', s, n, range: '1d' }, n, `<div id="d-price" class="price"></div><div id="d-chart" class="chart" role="img"></div>
-    <div class="ranges">${RANGES.map(r => `<button class="chip" data-act="range" data-r="${r[0]}">${r[1]}</button>`).join('')}</div><div id="d-buy"></div><div id="d-facts"></div><div id="d-pos"></div><div id="d-views"></div>
+    <div class="ranges"><button class="chip full" id="d-since" data-act="range" data-r="buy" hidden>Depuis mon achat</button>${RANGES.map(r => `<button class="chip" data-act="range" data-r="${r[0]}">${r[1]}</button>`).join('')}</div><div id="d-buy"></div><div id="d-facts"></div><div id="d-pos"></div><div id="d-views"></div>
     <h3>Alertes</h3><form class="add" id="alert-form"><select class="field" id="alert-k" aria-label="Type d'alerte"><option value="price">Atteint un prix</option><option value="%">Bouge dans la journée</option></select><input class="field" id="alert-price" inputmode="decimal" autocomplete="off" placeholder="Prix à atteindre" aria-label="Prix à atteindre"><button class="btn">Me prévenir</button></form><div id="d-alerts"></div>
     <h3>Articles</h3><div id="d-news"><p class="note">Chargement…</p></div>`, starBtn(s));
-  renderAlerts(); renderPosition(); loadRange('1d');
+  renderAlerts(); renderPosition(); loadRange(r === 'buy' && !$('d-since').hidden ? r : '1d');
   stockNews(s).then(l => { if (sheet?.s !== s) return; l = Core.merge([l], 25); $('d-news').innerHTML = l.length ? l.map(a => article(a, false)).join('') : '<p class="note">Aucun article récent.</p>'; })
     .catch(() => { if (sheet?.s === s) $('d-news').innerHTML = '<p class="note">Articles indisponibles. Vérifie ta connexion.</p>'; });
 };
@@ -634,6 +664,7 @@ const renderAlerts = () => { $('d-alerts').innerHTML = alerts.filter(a => a.s ==
 async function loadRange(r, quiet) {
   const cur = sheet; cur.range = r;
   document.querySelectorAll('.ranges .chip').forEach(b => b.setAttribute('aria-pressed', b.dataset.r === r));
+  if (r === 'buy') return showSince();
   if (!quiet) { drawPrice(r === '1d' ? Q[cur.s] : null); $('d-chart').innerHTML = '<svg></svg>'; }
   try {
     const x = JSON.parse(await get(`https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(cur.s)}?range=${r}&interval=${RANGES.find(z => z[0] === r)[2]}`));
@@ -644,11 +675,22 @@ async function loadRange(r, quiet) {
     if (sheet === cur && cur.range === r && !quiet) $('d-chart').innerHTML = '<p class="note">Courbe indisponible. Vérifie ta connexion, puis choisis à nouveau une période.</p>';
   }
 }
-function drawPrice(q) {
+// Période "Depuis mon achat" : prix d'une part en euros, comparé au prix d'achat moyen
+function showSince(quiet) {
+  const p = wallet().held.find(p => p.key === sheet.s), box = $('d-chart'), note = t => { box.innerHTML = `<p class="note">${t}</p>`; };
+  if (!p) return;
+  loadHistory();
+  const q = histReady() && sinceBuy(p, series());
+  if (!q) { if (!quiet) { sheet.q = null; drawPrice(Q[sheet.s], { p: inEuro(sheet.s), prev: p.cost > 0 ? p.cost / p.q : null, c: 'EUR' }); } return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…'); }
+  if (!q.pts.length) { sheet.q = null; return note("Pas d'historique de cours pour cette valeur."); }
+  sheet.q = q; drawPrice(Q[sheet.s], q); drawChart(q, 'buy');
+}
+// top : prix du haut, s'il diffère du cours habituel
+function drawPrice(q, top = q) {
   if (!q) return;
-  const d = q.p - q.prev, p = Core.pct(q.p, q.prev), over = { '1d': '', '5d': ' sur 5 jours', '1mo': ' sur 1 mois', '1y': ' sur 1 an', '5y': ' sur 5 ans' }[sheet.range];
-  $('d-price').innerHTML = `<div class="big"><b>${price(q.p)}</b><span class="meta">${esc(q.type === 'INDEX' ? 'points' : unit(q.c))}</span></div>
-    <div class="big"><span class="chg ${cls(p)}">${p == null ? '' : `${signed(d, Math.abs(q.p) < 10 ? 4 : 2)} (${signed(p)} %)`}</span><span class="meta">${over || esc(status(q))}</span></div>`;
+  const d = top.prev == null ? 0 : top.p - top.prev, p = Core.pct(top.p, top.prev), secret = conf.hide && sheet.range === 'buy', over = { buy: p == null ? '' : ' par rapport à ton prix d\'achat', '1d': '', '5d': ' sur 5 jours', '1mo': ' sur 1 mois', '1y': ' sur 1 an', '5y': ' sur 5 ans' }[sheet.range];
+  $('d-price').innerHTML = `<div class="big"><b>${price(top.p)}</b><span class="meta">${esc(q.type === 'INDEX' ? 'points' : unit(top.c))}</span></div>
+    <div class="big"><span class="chg ${cls(p)}">${p == null ? '' : `${secret ? '' : signed(d, Math.abs(top.p) < 10 ? 4 : 2) + ' '}(${signed(p)} %)`}</span><span class="meta">${over || esc(status(q))}</span></div>`;
   const span = (label, lo, hi) => lo == null || hi == null || hi <= lo ? '' : `<div class="span"><span class="meta">${label}</span><span class="bar"><i style="left:${Math.max(0, Math.min(100, (q.p - lo) / (hi - lo) * 100)).toFixed(1)}%"></i></span><div><span>${price(lo)}</span><span>${price(hi)}</span></div></div>`;
   const day1 = Q[sheet.s] || (sheet.range === '1d' ? q : null);
   const facts = [['Clôture de la veille', day1 ? price(day1.prev) : ''], ['Volume du jour', q.vol ? q.vol.toLocaleString('fr-FR') : ''], ['Place de cotation', q.ex], ['Code', sheet.s]].filter(f => f[1]);
@@ -746,21 +788,24 @@ async function buy(d, b) {
   if (N) N.tradeRepublic(isin, isin || Core.keyword(n));
 }
 function drawChart(q, r) {
-  const box = $('d-chart'), W = box.clientWidth || 360, H = 240, L = 16, R = 62, T = 48, B = 24, pts = q.pts;
+  const box = $('d-chart'), W = box.clientWidth || 360, H = 240, L = 16, R = 62, T = 48, B = 24, pts = q.pts, buy = r === 'buy', based = buy || r === '1d';
   if (pts.length < 2) { box.innerHTML = '<p class="note">Pas encore assez de cours pour tracer la courbe.</p>'; return; }
-  const v = pts.map(p => p[1]).concat(r === '1d' && q.prev ? q.prev : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
+  const v = pts.map(p => p[1]).concat(based && q.prev ? q.prev : []), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   // Sur 1 jour, l'axe couvre toute la séance ; ailleurs, les jours fermés sont sautés
   const t0 = pts[0][0], day1 = r === '1d', t1 = day1 ? Math.max(q.end > t0 ? q.end : 0, pts.at(-1)[0]) : 0;
   const X = i => L + (W - L - R) * (day1 ? (pts[i][0] - t0) / (t1 - t0) : i / (pts.length - 1)), Y = x => T + (H - T - B) * (1 - (x - lo) / k);
-  const when = t => { t *= 1e3; return r === '1d' ? hm(t) : r === '5d' ? day(t, { weekday: 'short', day: 'numeric' }) : r === '1mo' ? day(t) : day(t, { month: 'short', year: 'numeric' }); };
-  const full = t => r === '1d' ? hm(t * 1e3) : r === '5d' ? day(t * 1e3) + ' ' + hm(t * 1e3) : day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' });
+  const long = pts.at(-1)[0] - pts[0][0] > 200 * 86400, short = pts.at(-1)[0] - pts[0][0] < 86400;
+  const when = t => { t *= 1e3; return buy ? short ? hm(t) : day(t, long ? { month: 'short', year: 'numeric' } : undefined) : r === '1d' ? hm(t) : r === '5d' ? day(t, { weekday: 'short', day: 'numeric' }) : r === '1mo' ? day(t) : day(t, { month: 'short', year: 'numeric' }); };
+  const full = (t, close) => buy ? day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' }) + (close ? '' : ' à ' + hm(t * 1e3)) : r === '1d' ? hm(t * 1e3) : r === '5d' ? day(t * 1e3) + ' ' + hm(t * 1e3) : day(t * 1e3, { day: 'numeric', month: 'short', year: 'numeric' });
   const grid = [lo, (lo + hi) / 2, hi].map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${price(g)}</text>`).join('');
-  const base = day1 && q.prev ? `<path d="M${L} ${Y(q.prev)}H${W - R}" stroke="var(--mute)" stroke-width="1" stroke-dasharray="2 4"/>` : '';
+  const base = based && q.prev ? `<path d="M${L} ${Y(q.prev)}H${W - R}" stroke="var(--mute)" stroke-width="${buy ? 1.6 : 1}" stroke-dasharray="${buy ? '5 4' : '2 4'}"/>` : '';
+  // Un rond à chaque achat
+  const dots = [...new Set((q.buys || []).map(t => Math.max(0, pts.findIndex(p => p[0] >= t))))].map(i => `<circle cx="${X(i).toFixed(1)}" cy="${Y(pts[i][1]).toFixed(1)}" r="4.5" fill="var(--bg)" stroke="var(--ink)" stroke-width="2"/>`).join('');
   const mid = Math.floor((pts.length - 1) / 2);
   const xs = day1 ? [[L, 'start', t0], [(L + W - R) / 2, 'middle', (t0 + t1) / 2], [W - R, 'end', t1]] : [[L, 'start', t0], [X(mid), 'middle', pts[mid][0]], [W - R, 'end', pts.at(-1)[0]]];
   box.setAttribute('aria-label', `Courbe de ${sheet.n}, de ${price(pts[0][1])} à ${price(pts.at(-1)[1])}`);
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${grid}${base}<path class="${cls(q.p - q.prev)}" stroke-width="2" d="${pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[1]).toFixed(1)).join('')}"/>
-    ${xs.map(x => `<text x="${x[0].toFixed(1)}" y="${H - 5}" text-anchor="${x[1]}">${esc(when(x[2]))}</text>`).join('')}<g id="cross"></g></svg><div class="tip" hidden></div>`;
+    ${xs.map(x => `<text x="${x[0].toFixed(1)}" y="${H - 5}" text-anchor="${x[1]}">${esc(when(x[2]))}</text>`).join('')}${dots}<g id="cross"></g></svg><div class="tip" hidden></div>${buy ? `<div class="keys">${q.prev ? `<span><i class="alt"></i>Prix d'achat${q.buys.length > 1 ? ' moyen' : ''}${conf.hide ? '' : ' : ' + euro(q.prev)}</span>` : ''}<span><i class="dot"></i>${q.buys.length > 1 ? 'Tes achats' : 'Ton achat'}</span></div>` : ''}`;
   const tip = box.querySelector('.tip'), cross = box.querySelector('#cross');
   const move = e => {
     const x = e.clientX - box.getBoundingClientRect().left;
@@ -768,7 +813,7 @@ function drawChart(q, r) {
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(pts[i][1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
     // Même référence que le pourcentage du haut : veille, ou début de la période
     const g = Core.pct(pts[i][1], q.prev ?? pts[0][1]);
-    tip.innerHTML = `${price(pts[i][1])} <b class="${cls(g)}">${signed(g)} %</b><small>${esc(full(pts[i][0]))}</small>`; tip.hidden = false;
+    tip.innerHTML = `${price(pts[i][1])} <b class="${cls(g)}">${signed(g)} %</b><small>${esc(full(pts[i][0], pts[i][2]))}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };
@@ -873,7 +918,7 @@ const ACT = {
   widget: d => N ? N.addWidget(d.k) : toast('Disponible sur le téléphone'),
   'all-banks': (d, b) => { $('v-banks').querySelectorAll('.row[hidden]').forEach(r => r.hidden = false); b.remove(); },
   buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
-  open: d => openSymbol(d.s, d.n), range: d => loadRange(d.r),
+  open: d => openSymbol(d.s, d.n, d.r), range: d => loadRange(d.r),
   follow: d => { follow(d.s, d.n); render(); },
   star: () => { follow(sheet.s, sheet.n); $('sheet-actions').innerHTML = starBtn(sheet.s); },
   filter: async d => { filter = d.f; shown = 40; render(); if (filter === 'mine' && watch.length && Date.now() - mine.t > 3e5) refresh(); },
@@ -984,7 +1029,7 @@ window.openTab = t => { if (sheet) goBack(); if (TABS[t]) go(t); };
 window.onFired = () => { if (sheet?.kind === 'stock') renderAlerts(); else if (!sheet && tab === 'watch') render(); };
 
 /* ---------- Mise à jour automatique ---------- */
-const tick = async () => { if (document.hidden) return; await refresh(); if (sheet?.kind === 'stock' && sheet.range === '1d' && $('d-chart').querySelector('.tip')?.hidden !== false) loadRange('1d', true); };
+const tick = async () => { if (document.hidden) return; await refresh(); if (sheet?.kind === 'stock' && sheet.range === '1d' && $('d-chart').querySelector('.tip')?.hidden !== false) loadRange('1d', true); else if (sheet?.range === 'buy' && !$('d-chart').querySelector('.tip:not([hidden])')) showSince(true); };
 setInterval(tick, 6e4);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && Date.now() - quoteTime > 3e4) tick(); if (!document.hidden) { checkUpdate(); takeTrades(); if (sheet?.kind === 'listen') openListen(); else if (!sheet && tab === 'wallet') render(); } });
 addEventListener('resize', () => { if (sheet?.q && $('d-chart')) drawChart(sheet.q, sheet.range); else if (!sheet && tab === 'wallet') render(); });

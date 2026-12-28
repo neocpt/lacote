@@ -262,8 +262,13 @@ const Core = {
       }
       net += flow;
       const v = pos.reduce((x, p) => x + p.q * later(p.key, d) * eur(p.key, d), 0);
-      return [{ d, own, v, cost: pos.reduce((x, p) => x + p.cost, 0), flow, gain: v + div - net, etf: eur(etf, d) }];
+      return [{ d, own, v, q: pos.reduce((x, p) => x + p.q * later(p.key, d), 0), cost: pos.reduce((x, p) => x + p.cost, 0), flow, gain: v + div - net, etf: eur(etf, d) }];
     });
+  },
+  // Courbe d'une seule valeur (voir curve) -> prix d'une part en euros depuis l'achat. Après une revente totale, on repart du rachat.
+  since(rows) {
+    const l = rows.filter(r => r.own);
+    return l.slice(l.findLastIndex(r => !(r.q > 0)) + 1).map(r => ({ d: r.d, p: r.v / r.q, buy: r.flow > 0 }));
   },
   // Même argent, mêmes jours, mais tout dans l'ETF ; une vente y reprend la même part. Gains comptés depuis le jour numéro "from".
   versus(rows, from) {

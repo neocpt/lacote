@@ -132,6 +132,18 @@ test('courbe : achat, vente, dividende et devise', () => {
   const p = C.positions(tx.filter(t => t.s !== 'inconnu'), K); near(r[3].gain, r[3].v - p.reduce((x, y) => x + y.cost, 0) + p.reduce((x, y) => x + y.real + y.div, 0));
   eq(C.curve([], K, h, 'W').length, 0); eq(C.curve(tx, K, { A: h.A }, 'W').length, 0);
 });
+test("prix d'une part depuis l'achat", () => {
+  const W = H('EUR', 1, 1, 1, 1), f = (tx, h) => C.since(C.curve(tx, K, { W, ...h }, 'W')), p = r => r.map(x => x.p).join();
+  // Deux achats et une vente partielle : la courbe suit le cours, pas la quantité ; chaque achat est marqué
+  let r = f([T(2, 'A', 10, -101), T(3, 'A', 5, -60), T(4, 'A', -3, 45)], { A: H('EUR', 9, 10, 12, 15) });
+  eq(p(r), '10,12,15'); eq(r.map(x => x.buy).join(), 'true,true,false'); eq(r[0].d, '2026-01-02T23:59');
+  eq(p(f([T(1, 'U', 4, -40)], { U: H('USD', 20, 20, 22, 22), 'EURUSD=X': H('USD', 2, 2, 2, 1) })), '10,10,11,22');
+  // Tout revendu puis racheté : on repart du rachat. Tout vendu : rien à tracer
+  eq(p(f([T(1, 'A', 1, -9), T(2, 'A', -1, 10), T(3, 'A', 2, -24)], { A: H('EUR', 9, 10, 12, 15) })), '12,15');
+  eq(f([T(1, 'A', 1, -9), T(2, 'A', -1, 10)], { A: H('EUR', 9, 10, 12, 15) }).length, 0);
+  // Split : aucun saut
+  eq(p(f([T(1, 'A', 2, -200), T(4, 'A', -2, 0, 'c'), T(4, 'A', 20, 0, 'c')], { A: { ...H('EUR', 10, 10, 10, 11), splits: [['2026-01-03', 10]] } })), '10,10,10,11');
+});
 test("comparaison à l'ETF", () => {
   const h = { A: H('EUR', 10, 10, 20, 20), W: H('EUR', 100, 110, 110, 121) };
   let v = C.versus(C.curve([T(1, 'A', 10, -100), T(3, 'A', -5, 100)], K, h, 'W'), 0);
