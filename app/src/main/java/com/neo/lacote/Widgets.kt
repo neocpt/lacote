@@ -136,6 +136,21 @@ object Widgets {
         setOnClickPendingIntent(R.id.refresh, refreshIntent(c))
     }
 
+    /** Comme Core.before : les parts achetées depuis la dernière séance comptent à leur prix d'achat. */
+    private fun before(p: JSONObject, q: JSONObject, old: Double): Double {
+        val buys = p.optJSONArray("buys") ?: return old
+        val t = q.optLong("t")
+        val day = (if (t > 0) Instant.ofEpochSecond(t) else Instant.now()).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+        var n = 0.0; var paid = 0.0
+        for (i in 0 until buys.length()) {
+            val b = buys.getJSONArray(i)
+            if (b.getString(0) >= day) { n += b.getDouble(1); paid += b.getDouble(2) }
+        }
+        val held = p.getDouble("q")
+        val k = if (n > held) held / n else 1.0
+        return if (held <= 0) old else old * (held - n * k) / held + paid * k
+    }
+
     fun wallet(c: Context): RemoteViews {
         val quotes = Data.obj(c, "quotes")
         val hide = Data.obj(c, "conf").optBoolean("hide")
@@ -148,7 +163,7 @@ object Widgets {
             val price = q.optDouble("p")
             if (price.isNaN() || unit.isNaN()) continue
             val prev = q.optDouble("prev").takeIf { !it.isNaN() } ?: price
-            value += unit * price; before += unit * prev; count++
+            value += unit * price; before += before(p, q, unit * prev); count++
             if (p.getDouble("cost") > 0) { cost += p.getDouble("cost"); costNow += unit * price }
         }
         val day = if (before > 0) (value / before - 1) * 100 else null

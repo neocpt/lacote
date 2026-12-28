@@ -9,13 +9,27 @@ import java.net.URLEncoder
 /** Stockage partagé entre l'interface, les alertes et les widgets. */
 object Data {
     /** Le portefeuille est dans un fichier à part, exclu des sauvegardes en ligne d'Android. */
-    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias")
+    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias", "symOf", "track", "quotes", "isin")
+
+    /** Rangés avec le reste jusqu'à la version 10 : ils disaient à la sauvegarde en ligne quelles actions sont détenues. */
+    private val MOVED = setOf("symOf", "track", "quotes", "isin")
 
     /** Les cours passés, plus lourds, sont à part eux aussi : "lacote" et "portefeuille" sont réécrits chaque minute. */
     fun prefs(c: Context, key: String): SharedPreferences =
         c.getSharedPreferences(if (key == "hist") "historique" else if (key in PRIVATE) "portefeuille" else "lacote", Context.MODE_PRIVATE)
 
-    fun text(c: Context, key: String): String? = prefs(c, key).getString(key, null)
+    fun text(c: Context, key: String): String? = prefs(c, key).getString(key, null) ?: if (key in MOVED) move(c, key) else null
+
+    /** À l'ouverture, avant que l'interface n'enregistre quoi que ce soit : vide l'ancien emplacement. */
+    fun tidy(c: Context) = MOVED.forEach { text(c, it) }
+
+    @Synchronized
+    private fun move(c: Context, key: String): String? {
+        val old = c.getSharedPreferences("lacote", Context.MODE_PRIVATE)
+        val v = old.getString(key, null) ?: return null
+        if (prefs(c, key).edit().putString(key, v).commit()) old.edit().remove(key).commit()
+        return v
+    }
     fun obj(c: Context, key: String) = try { JSONObject(text(c, key) ?: "{}") } catch (e: Exception) { JSONObject() }
     fun list(c: Context, key: String): List<JSONObject> = try {
         JSONArray(text(c, key) ?: "[]").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }

@@ -29,6 +29,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        Data.tidy(this)
         web = WebView(this)
         web.setBackgroundColor(getColor(R.color.bg))
         web.settings.javaScriptEnabled = true

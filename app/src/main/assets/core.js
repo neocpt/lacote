@@ -145,7 +145,9 @@ const Core = {
     return tx.filter(t => {
       if (t.src !== 'tn') return true;
       if (ms(t) >= min && ms(t) <= max) return false;
-      const m = real.find(r => !used.has(r) && keyOf(r) === keyOf(t) && r.q * t.q > 0 && Math.abs(r.q / t.q - 1) < .02 && Math.abs(ms(r) - ms(t)) < 4 * 864e5);
+      const m = real.find(r => !used.has(r) && r.q * t.q > 0 && Math.abs(ms(r) - ms(t)) < 4 * 864e5 && (keyOf(r) === keyOf(t) ? Math.abs(r.q / t.q - 1) < .02
+        // Même quantité, même montant, même jour : la même opération, rangée dans une autre valeur
+        : Math.abs(r.q / t.q - 1) < 1e-4 && Math.abs(r.cash / t.cash - 1) < .02 && Math.abs(ms(r) - ms(t)) < 864e5));
       if (m) used.add(m);
       return !m;
     });
@@ -155,13 +157,14 @@ const Core = {
     const m = {}, carry = {};
     const order = [...list].sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.q - b.q);
     for (const t of order) {
-      const key = keyOf(t), p = m[key] ||= { key, n: t.n, i: t.i || '', a: t.a || '', q: 0, cost: 0, real: 0, div: 0, src: new Set() }, day = t.d.slice(0, 10);
+      const key = keyOf(t), p = m[key] ||= { key, n: t.n, i: t.i || '', a: t.a || '', q: 0, cost: 0, paid: 0, real: 0, div: 0, src: new Set() }, day = t.d.slice(0, 10);
       p.n = t.n; p.src.add(t.src);
       if (t.k === 'v') { p.div += t.cash; continue; }
       if (t.q > 0) {
         p.q += t.q;
         // Un titre remplacé par un autre (split, fusion) garde son prix d'achat
-        if (t.k === 't') p.cost -= t.cash; else { p.cost += carry[day] || 0; carry[day] = 0; }
+        const add = t.k === 't' ? -t.cash : carry[day] || 0;
+        p.cost += add; p.paid += add; if (t.k !== 't') carry[day] = 0;
       } else if (p.q > 0) {
         const out = p.cost * Math.min(1, -t.q / p.q);
         p.q += t.q; p.cost -= out;
@@ -170,6 +173,11 @@ const Core = {
       if (p.q < 1e-6) { p.q = 0; p.cost = 0; }
     }
     return Object.values(m);
+  },
+  // Parts achetées depuis la dernière séance ("day") : elles comptent à leur prix d'achat, pas à la clôture de la veille
+  before(q, prev, buys, day) {
+    const l = buys.filter(b => b[0] >= day), n = l.reduce((x, b) => x + b[1], 0), paid = l.reduce((x, b) => x + b[2], 0), k = n > q ? q / n : 1;
+    return (q - n * k) * prev + paid * k;
   },
   // Historique Yahoo -> { c, pts: [[jour, cours]], splits: [[jour, rapport]] }. +2 h : le change est daté de 23 h la veille en été.
   history(r) {

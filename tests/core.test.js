@@ -76,6 +76,16 @@ test('notifications Trade Republic', () => {
   eq(N('Achat exécuté', '2 actions Airbus à 200 €, total 900 €').endsWith('false'), true);
   for (const [a, b] of [['Ordre annulé', "Achat de 2 actions Airbus"], ["Plan d'épargne", 'Ton plan de 50 € sera exécuté demain'], ['Airbus', '+5 % aujourd’hui'], ['Ordre créé', "Ton ordre n'est pas exécuté"]]) eq(C.tradeNotif(a, b), null);
 });
+test("gain du jour d'un achat récent, gain depuis le début", () => {
+  const b = [['2026-12-28', .4, 32]];
+  eq(C.before(.4, 78.89, b, '2026-12-28'), 32); eq(C.before(1.4, 100, b, '2026-12-28'), 132); eq(C.before(.4, 78.89, b, '2026-12-29'), .4 * 78.89);
+  eq(C.before(.2, 78.89, b, '2026-12-28'), 16); eq(C.before(2, 10, [], '2026-12-28'), 20);
+  const p = C.positions([{ d: '1', i: 'A', n: 'A', k: 't', q: 4, cash: -40 }, { d: '2', i: 'A', n: 'A', k: 't', q: -2, cash: 30 }, { d: '3', i: 'A', n: 'A', k: 'v', q: 0, cash: 1 }], t => t.i)[0];
+  eq([p.q, p.cost, p.paid, p.real, p.div].join(), '2,20,40,10,1');
+  // Même achat lu dans une notification mais rangé ailleurs : l'import le remplace
+  const f = [{ id: 'f', d: '2026-12-28T10:00:00Z', k: 't', i: 'T', q: .4014, cash: -32 }], n = (id, q) => ({ id, src: 'tn', d: '2026-12-28T10:00:09Z', k: 't', i: 'IREN', q, cash: -32 });
+  eq(C.reconcile([n('x', .4014)], f, t => t.i).length, 0); eq(C.reconcile([n('x', .5)], f, t => t.i).length, 1);
+});
 test('nom de la valeur dans une notification', () => {
   eq(C.guess('Ordre exécuté', "Achat de 0,4014 action TotalEnergies à 79,72 €"), 'TotalEnergies'); eq(C.guess('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"), 'Airbus');
   eq(C.guess('Order executed', 'You bought 0.25 shares of NVIDIA at €126.10'), 'NVIDIA'); eq(C.guess('Ordre exécuté', "Ton ordre d'achat de 5 actions a été exécuté à 13,20 €"), '');
