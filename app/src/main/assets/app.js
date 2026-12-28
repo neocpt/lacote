@@ -251,7 +251,7 @@ function pickTop(full) {
     + (pick.size ? `<p class="note">Montants et courbe pour ${pick.size > 1 ? pick.size + ' actions' : 'cette action'} seulement.</p>` : '');
 }
 /* ---------- Bot de trading (argent virtuel), lu dans un dépôt GitHub privé ---------- */
-const BOTS = [['trade_republic', 'Principal', 'Le compte de référence : 12 % maximum par action.'], ['essai_v3', 'Essai 20 %', 'Mêmes décisions que le principal, mais 20 % par action.'], ['essai_mensuel', 'Essai mensuel', 'Même méthode, relue une fois par mois.'], ['compte_large', '74 actions', 'Même méthode sur 74 actions de 6 pays.'], ['crypto', 'Crypto', 'Bitcoin et Ethereum, sans levier.']];
+const BOTS = [['trade_republic', 'Principal', 'Le compte de référence : 12 % maximum par action.'], ['essai_v3', 'Essai 20 %', 'Mêmes décisions que le principal, mais 20 % par action.'], ['essai_mensuel', 'Essai mensuel', 'Même méthode, relue une fois par mois.'], ['compte_large', '74 actions', 'Même méthode sur 74 actions de 6 pays.'], ['crypto', 'Crypto', 'Bitcoin et Ethereum, sans levier.'], ['crypto_reactif', 'Crypto réactif', 'Comme le compte Crypto, mais il achète et vend plus vite (moyenne de 20 jours au lieu de 50).']];
 let who = 'me', botId = 'trade_republic', bot = load('bot', {}), botBusy = false, botError = '', botAt = 0;
 const botOn = () => N ? N.botReady() : !!Object.keys(bot).length;
 const botSymbols = () => { const b = bot[botId]; if (!b) return []; const s = [...new Set([...Object.keys(b.p.positions), ...b.o.map(o => o.ticker)])]; return s.concat(s.map(k => Q[k] && Core.fx(Q[k].c).fx).filter(Boolean)); };
@@ -267,7 +267,8 @@ async function loadBot(force) {
     bot[id] = { ...d, t: Date.now() }; save('bot', bot); botError = '';
   } catch (e) {
     botAt = Date.now() + 6e4; // pas de nouvel essai en boucle
-    botError = /HTTP 401/.test(e.message) ? 'GitHub refuse la clé : elle est fausse ou expirée.' : /HTTP 40[34]/.test(e.message) ? "La clé ne donne pas accès au dépôt bot-trading. Vérifie qu'il est bien coché." : e.message === 'format' ? 'Les fichiers du bot ont changé de forme.' : 'Bot injoignable pour le moment.';
+    const fresh = /HTTP 404/.test(e.message) && Object.keys(bot).some(k => k !== id); // la clé marche pour un autre compte : celui-ci n'a rien écrit
+    botError = fresh ? "Ce compte n'a pas encore commencé. Il apparaîtra après sa première journée." : /HTTP 401/.test(e.message) ? 'GitHub refuse la clé : elle est fausse ou expirée.' : /HTTP 40[34]/.test(e.message) ? "La clé ne donne pas accès au dépôt bot-trading. Vérifie qu'il est bien coché." : e.message === 'format' ? 'Les fichiers du bot ont changé de forme.' : 'Bot injoignable pour le moment.';
   }
   botBusy = false;
   if (id !== botId) return loadBot(true);
