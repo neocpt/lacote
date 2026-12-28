@@ -15,7 +15,9 @@ const Core = {
     };
   },
   pct(p, prev) { return p == null || !prev ? null : (p - prev) / prev * 100; },
-  isOpen(q, now) { return !!q && now >= q.start && now < q.end; },
+  // Ouvert = le prix affiché peut encore bouger : 20 min de plus après la séance (enchère de clôture, retard de Yahoo).
+  // Aucun échange 45 min après l'ouverture prévue : jour férié. Les cryptos ne ferment jamais. Même règle dans Widgets.kt
+  isOpen(q, now) { return !!q && (q.type === 'CRYPTOCURRENCY' || now >= q.start && now < q.end + 1200 && (q.t >= q.start || now < q.start + 2700)); },
   // Mot à chercher dans les titres : "Airbus SE" -> "Airbus", "LVMH Moët Hennessy - ..." -> "LVMH"
   keyword(name) {
     let n = name.split(/ - |,|\(/)[0].trim().replace(/^The /, '');

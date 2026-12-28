@@ -13,7 +13,7 @@ test('nombres et dates', () => {
 });
 test('cours et variation', () => {
   const q = C.quote('X', { meta: { regularMarketPrice: 110, chartPreviousClose: 100, currentTradingPeriod: { regular: { start: 10, end: 20 } } }, timestamp: [10, 11, 12], indicators: { quote: [{ close: [1, null, 3] }] } });
-  eq(q.pts.length, 2); eq(C.pct(q.p, q.prev), 10); eq(C.isOpen(q, 15), true); eq(C.isOpen(q, 20), false); eq(C.pct(1, 0), null);
+  eq(q.pts.length, 2); eq(C.pct(q.p, q.prev), 10); eq(C.isOpen(q, 15), true); eq(C.pct(1, 0), null);
 });
 test('doublons retirés, récents en premier', () => {
   const l = C.merge([[{ title: 'Été : hausse', t: 1 }], [{ title: 'Ete - Hausse !', t: 5 }, { title: 'Autre', t: 3 }]], 10);
@@ -185,4 +185,12 @@ test('sauvegarde relue, fichiers abîmés refusés', () => {
   eq(C.backup(f()).data.tx.length, 1);
   for (const x of [{ tx: 3 }, { tx: [{}] }, { tx: [{ ...data.tx[0], q: null }] }, { watch: null }, { conf: {} }, { saved: [{ url: 'javascript:1', title: '' }] }, { conf: { off: [], feeds: [{ id: 'a', n: 'a', u: 'http://a' }] } }]) eq(C.backup(f(x)), null);
   eq(C.backup('{}'), null); eq(C.backup('null'), null); eq(C.backup(f().slice(0, -5)), null); eq(C.backup(HEAD), null);
+});
+test('marché ouvert ou fermé', () => {
+  const s = 1798444800, e = 1798475400, q = { start: s, end: e, t: s + 600, type: 'EQUITY' };
+  eq(C.isOpen(q, s - 1), false); eq(C.isOpen(q, s + 7200), true);
+  eq(C.isOpen(q, e + 600), true); eq(C.isOpen(q, e + 1200), false);           // enchère de clôture, puis vraiment fermé
+  eq(C.isOpen({ ...q, t: s - 60000 }, s + 600), true);                        // premier échange pas encore reçu
+  eq(C.isOpen({ ...q, t: s - 60000 }, s + 7200), false);                      // jour férié
+  eq(C.isOpen({ ...q, type: 'CRYPTOCURRENCY' }, e + 90000), true); eq(C.isOpen(null, s), false);
 });

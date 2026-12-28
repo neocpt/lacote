@@ -109,7 +109,7 @@ class AlertJob : JobService() {
                     "<" -> "Passé en dessous de ${number(target)} $cur"
                     else -> "${signed(move)} % aujourd'hui"
                 }
-                notify(c, CHANNEL, a.getString("id").hashCode(), "$name : ${number(p)} $cur", detail, a.getString("s"), name)
+                notify(c, CHANNEL, a.getString("id").hashCode(), "$name : ${number(p)} $cur", if (Widgets.shut(q)) "$detail. Marché fermé, dernier cours." else detail, a.getString("s"), name)
                 any = true
             }
             if (any) Data.put(c, "fired", done.toString())

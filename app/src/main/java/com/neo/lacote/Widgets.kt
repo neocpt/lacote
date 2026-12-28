@@ -57,6 +57,15 @@ object Widgets {
         return if (p.isNaN() || prev.isNaN() || prev == 0.0) null else (p / prev - 1) * 100
     }
 
+    /** Même règle que Core.isOpen : fermé = le cours affiché ne bouge plus. */
+    fun shut(q: JSONObject?): Boolean {
+        val t = q?.optLong("t") ?: 0
+        if (q == null || t == 0L || q.optString("type") == "CRYPTOCURRENCY") return false
+        val now = System.currentTimeMillis() / 1000
+        val start = q.optLong("start")
+        return !(now >= start && now < q.optLong("end") + 1200 && (t >= start || now < start + 2700))
+    }
+
     fun tint(c: Context, x: Double?) = c.getColor(if (x == null || x == 0.0) R.color.w_mute else if (x > 0) R.color.w_up else R.color.w_down)
 
     fun percent(x: Double?) = if (x == null) "" else AlertJob.signed(x) + " %"
@@ -95,6 +104,7 @@ object Widgets {
     fun row(c: Context, w: JSONObject?, q: JSONObject?) = RemoteViews(c.packageName, R.layout.w_row).apply {
         if (w == null) return@apply
         setTextViewText(R.id.name, w.optString("n"))
+        setViewVisibility(R.id.shut, if (shut(q)) View.VISIBLE else View.GONE)
         setTextViewText(R.id.price, q?.let { AlertJob.number(it.optDouble("p")) } ?: "–")
         setTextViewText(R.id.pct, percent(move(q)))
         setTextColor(R.id.pct, tint(c, move(q)))
@@ -115,7 +125,7 @@ object Widgets {
         val q = Data.obj(c, "quotes").optJSONObject(s)
         return RemoteViews(c.packageName, R.layout.w_index).apply {
             setTextViewText(R.id.name, hero.optString("n"))
-            setTextViewText(R.id.time, time(q))
+            setTextViewText(R.id.time, if (shut(q)) "Fermé, " + time(q) else time(q))
             setTextViewText(R.id.price, q?.let { AlertJob.number(it.optDouble("p")) } ?: "–")
             setTextViewText(R.id.pct, percent(move(q)))
             setTextColor(R.id.pct, tint(c, move(q)))
@@ -154,7 +164,7 @@ object Widgets {
     fun wallet(c: Context): RemoteViews {
         val quotes = Data.obj(c, "quotes")
         val hide = Data.obj(c, "conf").optBoolean("hide")
-        var value = 0.0; var before = 0.0; var cost = 0.0; var costNow = 0.0; var count = 0
+        var value = 0.0; var before = 0.0; var cost = 0.0; var costNow = 0.0; var count = 0; var closed = 0
         for (p in Data.list(c, "pos")) {
             val q = quotes.optJSONObject(p.optString("s")) ?: continue
             val fx = p.optString("fx")
@@ -164,6 +174,7 @@ object Widgets {
             if (price.isNaN() || unit.isNaN()) continue
             val prev = q.optDouble("prev").takeIf { !it.isNaN() } ?: price
             value += unit * price; before += before(p, q, unit * prev); count++
+            if (shut(q)) closed++
             if (p.getDouble("cost") > 0) { cost += p.getDouble("cost"); costNow += unit * price }
         }
         val day = if (before > 0) (value / before - 1) * 100 else null
@@ -171,6 +182,7 @@ object Widgets {
         val euro = { x: Double -> AlertJob.signed(x) + " €" }
         return RemoteViews(c.packageName, R.layout.w_wallet).apply {
             val empty = count == 0
+            setTextViewText(R.id.title, if (!empty && closed == count) "Portefeuille, marché fermé" else "Mon portefeuille")
             setTextViewText(R.id.price, if (empty) "À remplir" else if (hide) percent(gain).ifEmpty { "–" } else java.text.NumberFormat.getNumberInstance(java.util.Locale.FRANCE).apply { minimumFractionDigits = 2; maximumFractionDigits = 2 }.format(value) + " €")
             setTextViewText(R.id.day, if (empty) "Touche pour ajouter tes achats" else "Aujourd'hui " + (if (hide) "" else euro(value - before) + "  ") + percent(day))
             setTextColor(R.id.day, tint(c, if (empty) null else day))

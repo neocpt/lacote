@@ -64,10 +64,12 @@ const ago = t => {
   const m = Math.round((Date.now() - t) / 6e4);
   return m < 1 ? "à l'instant" : m < 60 ? `il y a ${m} min` : m < 1440 ? `il y a ${Math.round(m / 60)} h` : day(t);
 };
+const isShut = q => !!q?.t && !Core.isOpen(q, Date.now() / 1e3);
+const allShut = l => l.length > 0 && l.every(s => isShut(Q[s]));
 function status(q) {
   if (!q || !q.t) return '';
-  if (Core.isOpen(q, Date.now() / 1e3)) return 'Ouvert, ' + hm(q.t * 1e3);
-  return 'Fermé, ' + (sameDay(q.t * 1e3) ? hm(q.t * 1e3) : day(q.t * 1e3));
+  const at = sameDay(q.t * 1e3) ? hm(q.t * 1e3) : day(q.t * 1e3);
+  return isShut(q) ? `<span class="shut">Fermé</span> ${at}` : 'Ouvert, ' + at;
 }
 function path(pts, w, h, pad, q) {
   if (pts.length < 2) return '';
@@ -328,6 +330,13 @@ function renderBot() {
   if (b.curve.length > 1) drawCurve(b.live ? [...b.curve, [Core.stamp(Date.now()), b.value, b.start]] : b.curve, false, false, 'Départ');
   loadBot();
 }
+// Marchés fermés : le dire sous le total, sinon on croit que la valeur peut encore bouger
+function shutNote(held) {
+  const known = held.filter(p => Q[p.key]?.t), shut = known.filter(p => isShut(Q[p.key]));
+  if (!shut.length) return '';
+  if (shut.length < known.length) return `<p class="state"><span class="shut">Marché fermé</span> pour ${shut.length} position${shut.length > 1 ? 's' : ''} sur ${known.length}.</p>`;
+  return `<p class="state"><span class="shut">Marché fermé</span> Les cours ne bougent plus jusqu'à la prochaine ouverture.${shut.some(p => Core.fx(Q[p.key].c).fx) ? ' Seul le taux de change peut encore faire varier un peu le total.' : ''}</p>`;
+}
 function renderWallet() {
   if (who === 'bot') return renderBot();
   const full = wallet(), keys = new Set([...full.held, ...full.sold].map(p => p.key));
@@ -339,7 +348,7 @@ function renderWallet() {
     return;
   }
   $('tab-wallet').innerHTML = `${whoTop()}${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
-      <dl class="lines"><div><dt>Aujourd'hui</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
+      ${shutNote(w.held)}<dl class="lines"><div><dt>${allShut(w.held.map(p => p.key)) && !w.held.some(p => sameDay(Q[p.key].t * 1e3)) ? 'Dernière séance' : "Aujourd'hui"}</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
       ${w.cost > 0 ? `<div><dt>Depuis l'achat</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
       ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
@@ -347,7 +356,7 @@ function renderWallet() {
     <h3>Évolution</h3><div id="w-curve"></div>
     ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix payé. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
       const share = p.value == null || !full.value ? 0 : p.value / full.value * 100;
-      return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${cashed(p)}</span>
+      return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${isShut(Q[p.key]) ? `<small>${status(Q[p.key])}</small>` : ''}${cashed(p)}</span>
         <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
     }).join('')
     + (w.sold.length ? '<h3>Déjà revendues</h3>' + w.sold.map(p => `<button class="row plain" data-act="open" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>Tout vendu</small></span><span class="v">${sinceStart(p)}</span></button>`).join('') : '')
@@ -541,12 +550,12 @@ async function fetchMine() {
 /* ---------- Affichage ---------- */
 function row(s, name) {
   const q = Q[s], p = q && Core.pct(q.p, q.prev);
-  return `<button class="row" data-act="open" data-s="${esc(s)}"><span><span class="n">${esc(name)}</span><small>${esc(status(q))}</small></span>
+  return `<button class="row" data-act="open" data-s="${esc(s)}"><span><span class="n">${esc(name)}</span><small>${status(q)}</small></span>
     ${q ? path(q.pts, 68, 30, 3, q) || '<span></span>' : '<span></span>'}<span class="v">${price(q?.p)}<span class="${cls(p)}">${p == null ? '' : signed(p) + ' %'}</span></span></button>`;
 }
 function renderMarkets() {
   const h = conf.hero, q = Q[h], p = q && Core.pct(q.p, q.prev);
-  $('tab-markets').innerHTML = `<button class="hero" data-act="open" data-s="${esc(h)}"><span class="n">${esc(nameOf(h))}${q ? ' · ' + esc(status(q)) : ''}</span>
+  $('tab-markets').innerHTML = `<button class="hero" data-act="open" data-s="${esc(h)}"><span class="n">${esc(nameOf(h))}${q ? ' · ' + status(q) : ''}</span>
     <span class="big"><b>${price(q?.p)}</b><span class="chg ${cls(p)}">${p == null ? 'Chargement…' : signed(p) + ' %'}</span></span>${q ? path(q.pts, 360, 92, 4, q) : ''}</button>`
     + GROUPS.map(([g, l]) => `<h3>${g}</h3>` + l.filter(x => x[0] !== h).map(x => row(...x)).join('')).join('')
     + `<p class="note" style="padding-top:16px">Cours Yahoo Finance, parfois en retard de 15 minutes. Pointillés : clôture de la veille.</p>`;
@@ -608,7 +617,7 @@ function render() {
   $('title').textContent = TABS[tab][0];
   const t = tab === 'news' ? (filter === 'mine' ? mine.t : news.t) : quoteTime, bad = offline && tab !== 'news' && tab !== 'saved';
   $('stamp').className = bad ? 'bad' : '';
-  $('stamp').textContent = tab === 'saved' ? '' : bad ? 'Connexion impossible' + (t ? `, cours de ${sameDay(t) ? hm(t) : day(t)}` : '') : t ? 'À jour à ' + hm(t) : '';
+  $('stamp').textContent = tab === 'saved' ? '' : bad ? 'Connexion impossible' + (t ? `, cours de ${sameDay(t) ? hm(t) : day(t)}` : '') : !t ? '' : tab === 'watch' && allShut(watch.map(w => w.s)) || tab === 'wallet' && who !== 'bot' && allShut(wallet().held.map(p => p.key)) ? 'Marché fermé' : 'À jour à ' + hm(t);
 }
 function go(t) {
   tab = t; shown = 40;
@@ -690,7 +699,8 @@ function drawPrice(q, top = q) {
   if (!q) return;
   const d = top.prev == null ? 0 : top.p - top.prev, p = Core.pct(top.p, top.prev), secret = conf.hide && sheet.range === 'buy', over = { buy: p == null ? '' : ' par rapport à ton prix d\'achat', '1d': '', '5d': ' sur 5 jours', '1mo': ' sur 1 mois', '1y': ' sur 1 an', '5y': ' sur 5 ans' }[sheet.range];
   $('d-price').innerHTML = `<div class="big"><b>${price(top.p)}</b><span class="meta">${esc(q.type === 'INDEX' ? 'points' : unit(top.c))}</span></div>
-    <div class="big"><span class="chg ${cls(p)}">${p == null ? '' : `${secret ? '' : signed(d, Math.abs(top.p) < 10 ? 4 : 2) + ' '}(${signed(p)} %)`}</span><span class="meta">${over || esc(status(q))}</span></div>`;
+    <div class="big"><span class="chg ${cls(p)}">${p == null ? '' : `${secret ? '' : signed(d, Math.abs(top.p) < 10 ? 4 : 2) + ' '}(${signed(p)} %)`}</span><span class="meta">${over}</span></div>
+    <p class="state">${isShut(q) ? `<span class="shut">Marché fermé</span> Le cours ne bouge plus depuis ${sameDay(q.t * 1e3) ? hm(q.t * 1e3) : 'le ' + day(q.t * 1e3)}.` : status(q)}</p>`;
   const span = (label, lo, hi) => lo == null || hi == null || hi <= lo ? '' : `<div class="span"><span class="meta">${label}</span><span class="bar"><i style="left:${Math.max(0, Math.min(100, (q.p - lo) / (hi - lo) * 100)).toFixed(1)}%"></i></span><div><span>${price(lo)}</span><span>${price(hi)}</span></div></div>`;
   const day1 = Q[sheet.s] || (sheet.range === '1d' ? q : null);
   const facts = [['Clôture de la veille', day1 ? price(day1.prev) : ''], ['Volume du jour', q.vol ? q.vol.toLocaleString('fr-FR') : ''], ['Place de cotation', q.ex], ['Code', sheet.s]].filter(f => f[1]);
