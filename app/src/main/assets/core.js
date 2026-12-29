@@ -113,7 +113,7 @@ const Core = {
   balance(cash, tx) {
     const marks = [...cash.marks].sort((a, b) => a[0] - b[0]), first = marks[0];
     if (!first && !cash.flows.length) return null;
-    const moves = cash.flows.concat(tx.filter(t => t.k === 't' && t.src !== 'tr').map(t => [Date.parse(t.d), t.cash]).filter(m => m[0] > (cash.to || 0)));
+    const moves = cash.flows.concat(tx.filter(t => t.k === 't' && t.src !== 'tr' && !t.free).map(t => [Date.parse(t.d), t.cash]).filter(m => m[0] > (cash.to || 0)));
     const sum = (a, b) => moves.reduce((x, m) => m[0] > a && m[0] <= b ? x + m[1] : x, 0);
     return {
       start: Math.min(cash.flows[0]?.[0] ?? Infinity, first?.[0] ?? Infinity),
@@ -133,21 +133,34 @@ const Core = {
   tradeNotif(title, text) {
     const all = (title + ' \n ' + text).replace(/[\u00a0\u202f]/g, ' '), f = Core.fold(all);
     if (/annul|cancel|refus|reject|expir|echou|fail|storn|abgelehnt|\bpas\b|\bnot\b|\bnicht\b|\bsera\b|seront|will be|\bwird\b|bientot|upcoming|demain|tomorrow|morgen/.test(f)) return null;
-    const sell = /\bvente|vendu|\bsell|\bsold|\bsale\b|verkauf/.test(f), buy = /achat|achet|\bbuy|bought|purchase|(^|[^r])kauf|gekauft|plan d|savings plan|sparplan|saveback|round.?up|arrondi/.test(f);
-    const done = /execut|ausgef|achete|vendu|bought|\bsold|gekauft|verkauft|filled/.test(f), dir = sell === buy ? 0 : buy ? 1 : -1;
+    const sell = /\bvente|vendu|\bsell|\bsold|\bsale\b|verkauf/.test(f), free = !sell && /\bbonus|\bprime\b|cadeau|offert|recompense|gratuit|reward|\bgift|\bfree\b|geschenk|pramie/.test(f), buy = free || /achat|achet|\bbuy|bought|purchase|(^|[^r])kauf|gekauft|plan d|savings plan|sparplan|saveback|round.?up|arrondi/.test(f);
+    const done = /execut|ausgef|achete|vendu|bought|\bsold|gekauft|verkauft|filled|effectue|realise/.test(f) || free && /recu|recois|ajoute|attribue|credite|debloque|obtenu|gagne|received|added|granted|unlocked|erhalten/.test(f), dir = sell === buy ? 0 : buy ? 1 : -1;
     const NUM = '(\\d{1,3}(?: \\d{3})+(?:[.,]\\d+)?|\\d+(?:[.,]\\d+)*)', at = (...l) => { for (const r of l) { const m = f.match(new RegExp(r)); if (m) return Core.amount(m[1]); } return null; };
     const E = NUM + ' ?(?:€|eur\\b)', E2 = '(?:€|eur) ?' + NUM, any = p => [p + E, p + E2];
     const q = at(NUM + ' ?(?:x\\b|×|parts?\\b|actions?\\b|titres?\\b|shares?\\b|stuck\\b|aktien?\\b|anteile?\\b|units?\\b|unites?\\b)', '\\bx ?' + NUM);
     const price = at(...any('(?:\\ba|au (?:prix|cours) (?:moyen )?de|\\bat|\\bzu|zum (?:preis|kurs) von|@|\\bprix[^\\d€]{0,20}|\\bprice[^\\d€]{0,20}|\\bkurs[^\\d€]{0,20}) ?'), ...any('').map(r => r + ' ?(?:par|per|pro|/) ?(?:part|action|titre|share|stuck|aktie|unit)'));
     const total = at(...any('(?:\\bpour|\\bfor|\\bfur|montant[^\\d€]{0,15}|\\btotal\\b[^\\d€]{0,15}|amount[^\\d€]{0,15}) ?')) || (price ? null : at(...any('')));
-    if (!done && !(dir && q)) return null;
+    if (!done && (free || !(dir && q))) return null;
     const isin = (all.match(/\b[A-Z]{2}[A-Z0-9]{9}\d\b/) || [''])[0], ok = x => !x || x.sure && x.v > 0;
     const agree = !(q && price && total) || Math.abs(q.v * price.v / total.v - 1) < .05;
-    return { dir, q: q?.v || 0, price: price?.v || 0, total: total?.v || 0, isin, sure: !!(done && dir && q && (price || total) && ok(q) && ok(price) && ok(total) && agree) };
+    return { dir, q: q?.v || 0, price: price?.v || 0, total: total?.v || 0, isin, free, done, clear: !!(done && dir && (q || total) && ok(q) && ok(price) && ok(total) && agree), sure: !!(done && dir && q && (price || total) && ok(q) && ok(price) && ok(total) && agree) };
+  },
+  // Cette notification annonce-t-elle une opération déjà présente dans le fichier importé ?
+  imported(time, r, tx) {
+    return tx.some(t => t.src === 'tr' && t.k === 't' && (!r.dir || r.dir * t.q > 0) && time - Date.parse(t.d) > -12e4 && time - Date.parse(t.d) < 9e5
+      && (r.q ? Math.abs(r.q / Math.abs(t.q) - 1) < .01 : r.total > 0 && Math.abs(r.total - Math.abs(t.cash)) < 1.5));
+  },
+  // Nombre de parts d'une notification, calculé avec le cours du moment si elle ne le dit pas. null : trop incertain
+  fill(r, now, held) {
+    const unit = r.price || (r.q && r.total ? r.total / r.q : 0);
+    if (!r.clear || !(now > 0) || unit && Math.abs(unit / now - 1) > .1 || r.dir < 0 && !(held > 0)) return null;
+    let q = r.q || r.total / (unit || now); const est = !r.q && !r.price;
+    if (r.dir < 0) { if (est && Math.abs(q / held - 1) < .1) q = held; if (q > held + 1e-6) return null; }
+    return { q: +q.toFixed(6), amount: r.total || q * (unit || now), est };
   },
   // Ce qui reste d'une notification sans les chiffres ni les mots courants : sans doute le nom de la valeur, sinon ''
   guess(title, text) {
-    const common = /^(l|d|a|au|aux|de|des|du|la|le|les|un|une|et|en|dans|sur|par|pour|ton|ta|tes|votre|vos|ete|est|sont|avec|tu|as|vous|avez|achat|achats|achete|achetes|vente|ventes|vendu|vendus|ordre|ordres|execute|executes|executee|executees|execution|action|actions|part|parts|titre|titres|prix|cours|moyen|montant|total|investi|investis|plan|epargne|programme|limite|marche|stop|reussi|reussie|trade|republic|eur|euro|euros|x|the|your|you|of|at|for|to|has|have|been|was|is|and|in|order|orders|executed|buy|bought|sell|sold|sale|purchase|share|shares|price|amount|invested|savings|saveback|round|up|limit|market|filled|der|die|das|dein|deine|zu|zum|fur|von|wurde|wurden|kauf|gekauft|verkauf|verkauft|ausgefuhrt|stuck|aktie|aktien|anteile|preis|kurs|sparplan|order)$/;
+    const common = /^(l|d|a|au|aux|de|des|du|la|le|les|un|une|et|en|dans|sur|par|pour|ton|ta|tes|votre|vos|ete|est|sont|avec|tu|as|vous|avez|achat|achats|achete|achetes|vente|ventes|vendu|vendus|ordre|ordres|execute|executes|executee|executees|execution|action|actions|part|parts|titre|titres|prix|cours|moyen|montant|total|investi|investis|plan|epargne|programme|limite|marche|stop|reussi|reussie|trade|republic|eur|euro|euros|x|the|your|you|of|at|for|to|has|have|been|was|is|and|in|order|orders|executed|buy|bought|sell|sold|sale|purchase|share|shares|price|amount|invested|savings|saveback|round|up|limit|market|filled|bonus|prime|cadeau|offert|offerte|offertes|offerts|recompense|gratuit|gratuite|reward|gift|free|recu|recue|recois|ajoute|ajoutee|attribue|attribuee|credite|debloque|debloquee|obtenu|gagne|received|added|felicitations|bravo|compte|portefeuille|effectue|realise|der|die|das|dein|deine|zu|zum|fur|von|wurde|wurden|kauf|gekauft|verkauf|verkauft|ausgefuhrt|stuck|aktie|aktien|anteile|preis|kurs|sparplan|order)$/;
     const seen = new Set();
     return (title + ' ' + text).replace(/[€$£×@:;!?()"«»•·|/]|[.,](?=\s|$)/g, ' ').replace(/(^|\s)[dl]['’]/gi, '$1').split(/\s+/)
       .filter(w => { const f = Core.fold(w); return /\p{L}/u.test(w) && !common.test(f) && !seen.has(f) && seen.add(f); }).slice(0, 5).join(' ');
@@ -242,7 +255,7 @@ const Core = {
     return done;
   },
   // Achats au seul prix des actions, sans frais ni taxe (taxOnly : seule la taxe est enlevée). "tx" garde l'argent vraiment débité
-  noFees(tx, taxOnly) { return tx.map(t => { const x = t.k === 't' && t.q > 0 ? (t.tax || 0) + (taxOnly ? 0 : t.fee || 0) : 0; return x ? { ...t, cash: t.cash + x } : t; }); },
+  noFees(tx, taxOnly) { return tx.map(t => { const x = t.k === 't' ? (t.tax || 0) + (taxOnly ? 0 : t.fee || 0) : 0; return x ? { ...t, cash: t.cash + x } : t; }); },
   // Achats enregistrés sans leurs frais à part, alors que le montant les comprend : notés à la main, importés, ou d'avant la lecture des notifications.
   // once : une seule fois, aussi ceux en parts entières marqués « 0 € de frais » avant la version 20
   addFees(tx, once) {

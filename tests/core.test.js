@@ -103,6 +103,22 @@ test('recherche : une ligne par entreprise', () => {
   eq(main([q('LVMUY', 'LVMH Moët Hennessy - Louis Vuitton, Société Européenne', 'OTC Markets'), q('MOH.DE', 'LVMH Moët Hennessy - Louis Vuitton, Société Européenne', 'XETRA')]), 'MOH.DE');
   eq(main([q('IWDA.AS', 'iShares Core MSCI World', 'Amsterdam', 'ETF'), q('EUNL.DE', 'iShares Core MSCI World', 'XETRA', 'ETF'), q('URTH', 'iShares MSCI World ETF', 'NYSEArca', 'ETF')]), 'IWDA.AS,URTH');
 });
+test('achat incomplet, vente, bonus : ce qui est ajouté tout seul', () => {
+  const N = C.tradeNotif, F = (a, b, now, held = 0) => { const f = C.fill(N(a, b), now, held); return f && [f.q, f.amount, f.est].join('|'); };
+  eq(F('Boeing', 'Ton achat de 19 € a été exécuté', 152), '0.125|19|true'); eq(F('Boeing', "Ton ordre d'achat de 0,125 action a été exécuté à 152,00 €", 151), '0.125|19|false');
+  // Prix loin du cours, cours inconnu, texte vague : rien n'est ajouté
+  eq(F('Boeing', "Ton ordre d'achat de 0,125 action a été exécuté à 152,00 €", 100), null); eq(F('Boeing', 'Ton achat de 19 € a été exécuté', 0), null); eq(F('Ordre exécuté', 'Boeing', 152), null);
+  eq(F('IREN', 'Ta vente de 68 € a été exécutée', 13.5, 5), '5|68|true'); eq(F('IREN', 'Ta vente de 68 € a été exécutée', 13.5), null); eq(F('IREN', 'Vente de 6 actions exécutée à 13,50 €', 13.5, 5), null);
+  const b = N('Ton bonus est arrivé', 'Tu as reçu 20 € de Meta'); eq([b.free, b.dir, b.total, b.clear].join('|'), 'true|1|20|true'); eq(C.guess('Bonus reçu', 'Tu as reçu 20 € de Meta'), 'Meta');
+  eq(N('Conserve ton bonus', 'Fais 3 investissements avant le 3 janvier'), null); eq(N('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €").free, false);
+  // Une action offerte ne sort pas des espèces
+  const at = '2026-12-29T15:00:00Z', c = { flows: [], marks: [[Date.parse('2026-12-29T14:00:00Z'), 50]], to: 0 }, t = { k: 't', d: at, src: 'tn', q: 1, cash: -20 };
+  eq(C.balance(c, [t]).at(Date.parse(at) + 1), 30); eq(C.balance(c, [{ ...t, free: 1 }]).at(Date.parse(at) + 1), 50);
+});
+test('notification déjà couverte par le fichier importé', () => {
+  const at = Date.parse('2026-12-29T15:00:00Z'), l = [{ src: 'tr', k: 't', d: '2026-12-29T14:59:50Z', q: .125, cash: -20 }], I = (t, r) => C.imported(t, { dir: 1, q: 0, total: 0, ...r }, l);
+  eq([I(at, { q: .125 }), I(at, { total: 19 }), I(at, { total: 40 }), I(at, { dir: -1, q: .125 }), I(at + 36e5, { q: .125 }), I(at, {})].join(), 'true,true,false,false,false,false');
+});
 test('nom de la valeur dans une notification', () => {
   eq(C.guess('Ordre exécuté', "Achat de 0,4014 action TotalEnergies à 79,72 €"), 'TotalEnergies'); eq(C.guess('Airbus', "Ton ordre d'achat de 2 actions a été exécuté à 207,40 €"), 'Airbus');
   eq(C.guess('Order executed', 'You bought 0.25 shares of NVIDIA at €126.10'), 'NVIDIA'); eq(C.guess('Ordre exécuté', "Ton ordre d'achat de 5 actions a été exécuté à 13,20 €"), '');
@@ -222,7 +238,7 @@ test("prix d'achat et cours comme Trade Republic", () => {
   eq(C.addFees(tx), 1); eq(C.addFees(tx), 0); eq(tx[0].cash, -101);
   const [a, b] = C.positions(C.noFees(tx), t => t.s); near(a.cost, 100); near(b.cost, 50); near(C.positions(C.noFees(tx, true), t => t.s)[1].cost, 51); eq(tx[1].cash, -51.2);
   // Plan d'épargne (sans frais) et vente : rien à enlever
-  for (const t of [{ k: 't', q: 1, cash: -50, fee: 0, tax: 0 }, { k: 't', q: -1, cash: 49, fee: 1, tax: 0 }]) eq(C.noFees([t])[0], t);
+  const t = { k: 't', q: 1, cash: -50, fee: 0, tax: 0 }; eq(C.noFees([t])[0], t); eq(C.noFees([{ k: 't', q: -1, cash: 49, fee: 1, tax: 0 }])[0].cash, 50);
   // 15:40 à Berlin = 14:40 UTC en hiver, 13:40 en été
   const R = (d, l) => ({ info: { plotlines: [{ id: 'previousDay', value: 13 }] }, series: { intraday: { data: l.map(([h, p]) => [Date.parse(d + 'T' + h + ':00Z'), p]) } } });
   const x = C.exchange(R('2026-12-29', [['08:12', 13.2], ['08:14', 13.3], ['15:40', 13.26]])), T = s => Date.parse(s) / 1e3;
