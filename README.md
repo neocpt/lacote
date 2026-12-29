@@ -4,7 +4,7 @@ Appli Android de suivi des marchés : indices, devises, matières premières, va
 
 Portefeuille : import de Trade Republic, courbe comparée à un ETF Monde, sauvegarde dans un fichier.
 
-Cours : Yahoo Finance (accès non officiel, parfois en retard de 15 minutes). Articles : fils RSS publics.
+Cours : Yahoo Finance (accès non officiel, parfois en retard de 15 minutes) ; LS Exchange pour les actions détenues, comme Trade Republic. Articles : fils RSS publics.
 
 - Installer : télécharger `lacote.apk` dans les versions publiées (Releases). Les suivantes se proposent dans l'appli.
 - Tests : `node --test tests/core.test.js`

@@ -163,6 +163,7 @@ object Widgets {
 
     fun wallet(c: Context): RemoteViews {
         val quotes = Data.obj(c, "quotes")
+        val exchange = Data.obj(c, "ls")
         val hide = Data.obj(c, "conf").optBoolean("hide")
         var value = 0.0; var before = 0.0; var cost = 0.0; var costNow = 0.0; var count = 0; var closed = 0
         for (p in Data.list(c, "pos")) {
@@ -170,12 +171,20 @@ object Widgets {
             val fx = p.optString("fx")
             val rate = if (fx.isEmpty()) 1.0 else quotes.optJSONObject(fx)?.optDouble("p") ?: continue
             val unit = p.getDouble("q") / rate / p.optDouble("k", 1.0)
-            val price = q.optDouble("p")
-            if (price.isNaN() || unit.isNaN()) continue
-            val prev = q.optDouble("prev").takeIf { !it.isNaN() } ?: price
-            value += unit * price; before += before(p, q, unit * prev); count++
-            if (shut(q)) closed++
-            if (p.getDouble("cost") > 0) { cost += p.getDouble("cost"); costNow += unit * price }
+            val base = q.optDouble("p")
+            if (base.isNaN() || unit.isNaN()) continue
+            // Même règle que Core.onExchange : le cours de Trade Republic, sauf s'il est trop vieux ou trop loin
+            val l = exchange.optJSONObject(p.optString("s"))?.takeIf {
+                val x = it.optDouble("p") * p.getDouble("q") / (unit * base)
+                q.optString("type") != "CRYPTOCURRENCY" && it.optLong("t") >= q.optLong("t") - 3600 && x > .7 && x < 1.3
+            }
+            val from = l ?: q
+            val n = if (l != null) p.getDouble("q") else unit
+            val price = from.optDouble("p")
+            val prev = from.optDouble("prev").takeIf { !it.isNaN() } ?: price
+            value += n * price; before += before(p, from, n * prev); count++
+            if (shut(from)) closed++
+            if (p.getDouble("cost") > 0) { cost += p.getDouble("cost"); costNow += n * price }
         }
         val day = if (before > 0) (value / before - 1) * 100 else null
         val gain = if (cost > 0) (costNow / cost - 1) * 100 else null
@@ -204,6 +213,7 @@ open class BaseWidget : AppWidgetProvider() {
         thread {
             try {
                 Data.refresh(c, Data.tracked(c).ifEmpty { listOf("^FCHI") })
+                Data.exchange(c)
                 Widgets.redraw(c)
             } catch (e: Exception) { /* les derniers cours restent affichés */ } finally { wait.finish() }
         }

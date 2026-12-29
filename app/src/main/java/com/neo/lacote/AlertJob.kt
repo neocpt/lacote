@@ -63,6 +63,7 @@ class AlertJob : JobService() {
             if (symbols.isNotEmpty()) {
                 val quotes = Data.refresh(c, symbols)
                 fire(c, quotes)
+                if (Widgets.any(c)) Data.exchange(c)
                 Widgets.redraw(c)
             }
             remind(c)

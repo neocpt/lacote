@@ -84,7 +84,7 @@ const Core = {
     for (const r of rows) {
       if (!/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(r.symbol)) continue;
       const cat = r.category.toUpperCase(), type = r.type.toUpperCase(), n = num(r.shares), money = num(r.amount) + num(r.fee) + num(r.tax);
-      const o = { id: r.transaction_id || [r.datetime || r.date, r.symbol, type, r.shares, r.amount].join('|'), d: r.datetime || r.date, i: r.symbol, n: r.name || r.symbol, a: r.asset_class || '', src: 'tr' };
+      const o = { id: r.transaction_id || [r.datetime || r.date, r.symbol, type, r.shares, r.amount].join('|'), d: r.datetime || r.date, i: r.symbol, n: r.name || r.symbol, a: r.asset_class || '', src: 'tr', fee: Math.abs(num(r.fee)), tax: Math.abs(num(r.tax)) };
       if (/DIVIDEND|DISTRIBUTION/.test(type) && num(r.amount)) out.push({ ...o, k: 'v', q: 0, cash: money });
       else if (cat === 'TRADING' && n) {
         const q = type === 'SELL' ? -Math.abs(n) : type === 'BUY' ? Math.abs(n) : n;
@@ -208,7 +208,36 @@ const Core = {
     }
     return done;
   },
-  // Opérations -> positions, au prix de revient moyen, frais compris
+  // Trade Republic calcule ses pourcentages sans la taxe, et sans les frais si l'achat est en parts entières (observé fin 2026).
+  // Même prix d'achat ici.
+  uncounted(t) { return t.k === 't' && t.q > 0 ? (t.tax || 0) + (Math.abs(t.q - Math.round(t.q)) < 1e-6 ? t.fee || 0 : 0) : 0; },
+  likeTR(tx) { return tx.map(t => { const x = Core.uncounted(t); return x ? { ...t, cash: t.cash + x } : t; }); },
+  // Achats notés à la main avant la version 19 : leur prix par part comprenait 1 € de frais
+  addFees(tx) { const l = tx.filter(t => t.src === 'me' && t.k === 't' && t.q > 0 && t.fee == null && -t.cash > 1); l.forEach(t => { t.fee = 1; t.tax = 0; }); return l.length; },
+  // Réponse de LS Exchange, la bourse de Trade Republic -> cours en euros. prev : clôture de la veille, à 23 h.
+  // Ses heures sont celles de Berlin, écrites comme si c'était de l'UTC. Même lecture dans Data.kt
+  exchange(r) {
+    const raw = (r?.series?.intraday?.data || []).filter(x => x[1] > 0), prev = r?.info?.plotlines?.find(l => l.id === 'previousDay')?.value;
+    if (!raw.length) return null;
+    const last = raw.at(-1)[0], wall = ms => Date.parse(new Date(ms).toLocaleString('sv', { timeZone: 'Europe/Berlin' }).replace(' ', 'T') + 'Z');
+    const off = Math.round((wall(last - 36e5) - (last - 36e5)) / 1e3), day = Math.floor(last / 864e5) * 86400 - off, m = new Map();
+    for (const [t, p] of raw) m.set(Math.floor(t / 9e5), [t / 1e3 - off, p]);
+    // Ouverte de 7 h 30 à 23 h ; isOpen ajoute 20 min à "end"
+    return { p: raw.at(-1)[1], prev: prev > 0 ? prev : null, t: last / 1e3 - off, day, start: day + 27000, end: day + 81600, pts: [...m.values()] };
+  },
+  // Cours habituel remplacé par celui de LS Exchange, remis dans la même devise (rate : taux de change). Trop vieux ou trop loin : on garde l'habituel
+  onExchange(q, l, rate) {
+    if (!q || !l?.p || !rate || q.type === 'CRYPTOCURRENCY' || l.t < q.t - 3600) return q;
+    const k = rate * Core.fx(q.c).k;
+    return Core.far(l.p * k, q.p) ? q : { ...q, p: l.p * k, prev: (l.prev ?? l.p) * k, t: l.t, start: l.start, end: l.end, ls: l };
+  },
+  // Historique d'une valeur, en euros, avec la dernière journée prise chez LS Exchange. fx : historique du taux de change
+  withExchange(h, fx, l, now) {
+    const k = Core.fx(h.c).k, eve = Core.stamp((l.day - 60) * 1e3); let i = 0;
+    const old = h.pts.map(([d, x]) => { while (fx && i + 1 < fx.length && fx[i + 1][0] <= d) i++; return [d, x / (fx ? fx[i][1] : 1) / k]; }).filter(p => p[0] < eve);
+    return { ...h, c: 'EUR', pts: old.concat(l.prev ? [[eve, l.prev]] : [], l.pts.map(([t, p]) => [Core.stamp(t * 1e3), p]).filter(p => p[0] < now), [[now, l.p]]) };
+  },
+  // Opérations -> positions, au prix de revient moyen
   positions(list, keyOf) {
     const m = {}, carry = {};
     const order = [...list].sort((a, b) => a.d < b.d ? -1 : a.d > b.d ? 1 : a.q - b.q);

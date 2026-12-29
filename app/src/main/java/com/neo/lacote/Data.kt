@@ -5,11 +5,14 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 /** Stockage partagé entre l'interface, les alertes et les widgets. */
 object Data {
     /** Le portefeuille est dans un fichier à part, exclu des sauvegardes en ligne d'Android. */
-    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias", "symOf", "track", "quotes", "isin", "bot", "botKey")
+    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias", "symOf", "track", "quotes", "isin", "bot", "botKey", "ls")
 
     /** Rangés avec le reste jusqu'à la version 10 : ils disaient à la sauvegarde en ligne quelles actions sont détenues. */
     private val MOVED = setOf("symOf", "track", "quotes", "isin")
@@ -80,5 +83,30 @@ object Data {
         }
         if (fresh.isNotEmpty()) put(c, "quotes", quotes.toString())
         return quotes
+    }
+
+    /** Actions détenues : cours de LS Exchange, la bourse de Trade Republic, en euros. Même lecture que Core.exchange. */
+    @Synchronized
+    fun exchange(c: Context) {
+        val all = obj(c, "ls")
+        for (p in list(c, "pos")) {
+            val l = all.optJSONObject(p.optString("s")) ?: continue
+            val id = l.optLong("id")
+            if (id == 0L) continue
+            try {
+                val r = JSONObject(Net.get("https://www.ls-tc.de/_rpc/json/instrument/chart/dataForInstrument?instrumentId=$id&marketId=1&quotetype=mid&series=intraday&localeId=2"))
+                val a = r.getJSONObject("series").getJSONObject("intraday").getJSONArray("data")
+                if (a.length() == 0) continue
+                val last = a.getJSONArray(a.length() - 1)
+                val wall = LocalDateTime.ofEpochSecond(last.getLong(0) / 1000, 0, ZoneOffset.UTC)
+                val berlin = ZoneId.of("Europe/Berlin")
+                val day = wall.toLocalDate().atStartOfDay(berlin).toEpochSecond()
+                l.put("p", last.getDouble(1)).put("t", wall.atZone(berlin).toEpochSecond()).put("day", day)
+                    .put("start", day + 27000).put("end", day + 81600).put("pts", JSONArray()).put("prev", JSONObject.NULL)
+                val lines = r.optJSONObject("info")?.optJSONArray("plotlines")
+                if (lines != null) for (i in 0 until lines.length()) lines.getJSONObject(i).let { if (it.optString("id") == "previousDay") l.put("prev", it.getDouble("value")) }
+            } catch (e: Exception) { break } // les cours habituels prennent le relais
+        }
+        put(c, "ls", all.toString())
     }
 }
