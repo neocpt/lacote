@@ -407,7 +407,8 @@ const inEuro = s => { const q = Q[s], f = q && Core.fx(q.c), rate = f && (f.fx ?
 // Ajoute ce qui est clair, met le reste dans "todo" pour que l'utilisateur complète
 function takeTrades() {
   let added = 0; todo = [];
-  if (Core.addFees(tx)) { save('tx', tx); share(); }
+  if (Core.addFees(tx, !load('fees20', 0))) { save('tx', tx); share(); }
+  save('fees20', 1);
   const late = Core.addCosts(tx, s => Q[s]?.type);
   if (late.length) { save('tx', tx); share(); toast(`Frais et taxe ajoutés : ${late.map(t => `${t.n}, ${euro(Math.abs(t.cash))}`).join(' ; ')}`); }
   for (const x of load('trn', [])) {

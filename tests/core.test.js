@@ -234,3 +234,8 @@ test("prix d'achat et cours comme Trade Republic", () => {
   const h = C.withExchange({ c: 'USD', pts: [['2026-12-24T23:59', 13], ['2026-12-28T21:00', 14]] }, [['2026-12-24T23:59', 1.3], ['2026-12-28T00:00', 1.4]], x, '2026-12-29T14:41');
   eq(h.c, 'EUR'); eq(h.pts.map(p => p[0].slice(5) + '=' + p[1].toFixed(2)).join(), '12-24T23:59=10.00,12-28T21:00=10.00,12-28T22:59=13.00,12-29T07:14=13.30,12-29T14:40=13.26,12-29T14:41=13.26');
 });
+test('frais compris dans le montant : retrouvés quelle que soit la provenance', () => {
+  const op = o => ({ k: 't', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', q: 4, cash: -101, ...o }), base = (o, once) => { const l = [op(o)]; C.addFees(l, once); eq(l[0].cash, -101); return C.positions(C.likeTR(l), t => t.s)[0].cost; };
+  for (const src of ['me', 'tr', 'tn']) { eq(base({ src }), 100); eq(base({ src, fee: 0, tax: 0 }, true), 100); eq(base({ src, fee: 0, tax: 0 }), 101); eq(base({ src, fee: 1, tax: 0 }, true), 100); }
+  eq(base({ src: 'tr', q: .4 }), 101); eq(base({ src: 'tn', q: .4, fee: 1, tax: .2 }, true), 100.8);
+});

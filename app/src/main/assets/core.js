@@ -212,8 +212,13 @@ const Core = {
   // Même prix d'achat ici.
   uncounted(t) { return t.k === 't' && t.q > 0 ? (t.tax || 0) + (Math.abs(t.q - Math.round(t.q)) < 1e-6 ? t.fee || 0 : 0) : 0; },
   likeTR(tx) { return tx.map(t => { const x = Core.uncounted(t); return x ? { ...t, cash: t.cash + x } : t; }); },
-  // Achats notés à la main avant la version 19 : leur prix par part comprenait 1 € de frais
-  addFees(tx) { const l = tx.filter(t => t.src === 'me' && t.k === 't' && t.q > 0 && t.fee == null && -t.cash > 1); l.forEach(t => { t.fee = 1; t.tax = 0; }); return l.length; },
+  // Achats enregistrés sans leurs frais à part, alors que le montant les comprend : notés à la main, importés, ou d'avant la lecture des notifications.
+  // once : une seule fois, aussi ceux en parts entières marqués « 0 € de frais » avant la version 20
+  addFees(tx, once) {
+    const whole = t => Math.abs(t.q - Math.round(t.q)) < 1e-6;
+    const l = tx.filter(t => t.k === 't' && t.q > 0 && -t.cash > 1 && (t.fee == null ? t.src === 'me' || t.src === 'tr' && whole(t) || t.src === 'tn' && t.d < '2026-12-22' : once && !t.fee && whole(t) && t.d < '2026-12-30'));
+    l.forEach(t => { t.fee = 1; t.tax ||= 0; }); return l.length;
+  },
   // Réponse de LS Exchange, la bourse de Trade Republic -> cours en euros. prev : clôture de la veille, à 23 h.
   // Ses heures sont celles de Berlin, écrites comme si c'était de l'UTC. Même lecture dans Data.kt
   exchange(r) {
