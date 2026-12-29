@@ -99,7 +99,7 @@ form.add .field{margin:0;flex:1;min-width:0;width:auto}
 .tip b{font:inherit}
 .trend{margin:0;padding:12px 16px 0}.facts .full{grid-column:1/-1}.facts .meta{font:13px Roboto,system-ui,sans-serif}
 .total{background:var(--panel);border-block:1px solid var(--line);padding:14px 4px 16px 16px;display:flex}.total>div{flex:1}.total .chg{font-size:18px}
-.lines{margin:4px 0 0;padding:0}.lines div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.lines dt{color:var(--mute);font-size:14px;min-width:172px}.lines dd{margin:0;font:600 17px var(--num);font-variant-numeric:tabular-nums}
+.lines{margin:4px 0 0;padding:0}.lines div{display:flex;gap:8px;align-items:baseline}.lines dt{color:var(--mute);font-size:14px;flex:0 0 150px}.lines dd{margin:0;font:600 17px var(--num);font-variant-numeric:tabular-nums}
 .pos{position:relative}.pos .share{position:absolute;left:16px;right:16px;bottom:0;height:3px;border-radius:2px;background:none}.share i{display:block;height:3px;border-radius:2px;background:var(--accent)}
 .two{display:flex;gap:8px;padding:12px 16px 0;flex-wrap:wrap}.two .btn{flex:1;white-space:nowrap}.btn.soft{background:var(--soft);color:var(--ink)}
 ol.steps{margin:0;padding:4px 16px 8px 36px}ol.steps li{padding:4px 0}

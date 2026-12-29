@@ -123,19 +123,19 @@ const ETF = 'EUNL.DE'; // iShares Core MSCI World, en euros
 const keyOf = t => t.s || symOf[t.i]?.s || t.i;
 const localDay = t => new Date(t).toLocaleDateString('sv');
 // Achats récents d'une valeur : [jour, parts, coût]
-const lastBuys = s => Core.likeTR(tx).filter(t => t.k === 't' && t.q > 0 && Date.parse(t.d) > Date.now() - 6048e5 && keyOf(t) === s).map(t => [localDay(Date.parse(t.d)), t.q, -t.cash]);
+const lastBuys = s => Core.noFees(tx).filter(t => t.k === 't' && t.q > 0 && Date.parse(t.d) > Date.now() - 6048e5 && keyOf(t) === s).map(t => [localDay(Date.parse(t.d)), t.q, -t.cash]);
 // Positions avec leur valeur en euros au dernier cours connu ; only : valeurs à garder
 function wallet(only) {
-  const spent = Object.fromEntries(Core.positions(tx, keyOf).map(p => [p.key, p.cost]));
-  const all = Core.positions(Core.likeTR(tx), keyOf).filter(p => !only?.size || only.has(p.key)), held = all.filter(p => p.q > 0).map(p => {
+  const costs = l => Object.fromEntries(Core.positions(l, keyOf).map(p => [p.key, p.cost])), spent = costs(tx), untaxed = costs(Core.noFees(tx, true));
+  const all = Core.positions(Core.noFees(tx), keyOf).filter(p => !only?.size || only.has(p.key)), held = all.filter(p => p.q > 0).map(p => {
     const q = live(p.key), f = q && Core.fx(q.c), rate = f && (f.fx ? Q[f.fx]?.p : 1), one = q?.p != null && rate ? 1 / rate / f.k : null;
     const value = one == null ? null : p.q * q.p * one, before = one == null ? null : Core.before(p.q, (q.prev ?? q.p) * one, lastBuys(p.key), localDay(q.t ? q.t * 1e3 : Date.now()));
     const gain = value == null || p.cost <= 0 ? null : value - p.cost;
-    return { ...p, value, before, gain, fees: spent[p.key] - p.cost, total: gain == null ? null : gain + p.real + p.div };
+    return { ...p, value, before, gain, fees: spent[p.key] - p.cost, tax: spent[p.key] - untaxed[p.key], total: gain == null ? null : gain + p.real + p.div };
   }).sort((a, b) => (b.value ?? -1) - (a.value ?? -1));
   const sum = (l, k) => l.reduce((x, p) => x + p[k], 0), ok = held.filter(p => p.value != null), paid = ok.filter(p => p.gain != null);
   const sold = all.filter(p => !p.q && p.paid > 0).map(p => ({ ...p, total: p.real + p.div }));
-  return { held, sold, value: sum(ok, 'value'), before: sum(ok, 'before'), cost: sum(paid, 'cost'), gain: sum(paid, 'gain'), fees: sum(paid, 'fees'), real: sum(all, 'real'), div: sum(all, 'div'), missing: held.length - ok.length };
+  return { held, sold, value: sum(ok, 'value'), before: sum(ok, 'before'), cost: sum(paid, 'cost'), gain: sum(paid, 'gain'), fees: sum(paid, 'fees'), tax: sum(paid, 'tax'), real: sum(all, 'real'), div: sum(all, 'div'), missing: held.length - ok.length };
 }
 const walletSymbols = () => {
   const s = [...new Set(tx.map(keyOf))].filter(k => !/^[A-Z]{2}[A-Z0-9]{9}\d$/.test(k));
@@ -227,7 +227,7 @@ function series() {
 const daily = d => d.endsWith('T23:59'), msOf = d => Date.parse(daily(d) ? d.slice(0, 10) + 'T12:00Z' : d + 'Z');
 /* Courbe d'une action depuis son achat, en euros. prev : prix d'achat moyen. null : cours récents pas encore chargés */
 function sinceBuy(p, { H, start, now }) {
-  const l = Core.since(Core.curve(Core.likeTR(tx).filter(t => keyOf(t) === p.key), keyOf, H, ETF, start, now)), close = l[0]?.d.slice(0, 10) >= start;
+  const l = Core.since(Core.curve(Core.noFees(tx).filter(t => keyOf(t) === p.key), keyOf, H, ETF, start, now)), close = l[0]?.d.slice(0, 10) >= start;
   if (close && !fine.t && !fineFail) return null;
   // Achat ancien : un point par jour suffit
   const pts = l.filter((r, i) => close || !i || i === l.length - 1 || l[i + 1].d.slice(0, 10) !== r.d.slice(0, 10)).map(r => [msOf(r.d) / 1e3, r.p, daily(r.d), r.avg]);
@@ -252,7 +252,7 @@ function renderCurve() {
   if (!histReady()) return note(histFail ? 'Courbe indisponible pour le moment. Vérifie ta connexion.' : 'Chargement de la courbe…');
   const data = series(), { now, start, H } = data;
   drawMinis(data);
-  const ops = Core.likeTR(pick.size ? tx.filter(t => pick.has(keyOf(t))) : tx);
+  const ops = Core.noFees(pick.size ? tx.filter(t => pick.has(keyOf(t))) : tx);
   const all = Core.curve(ops, keyOf, H, ETF, start, now);
   if (all.length < 2) return note(all.length ? 'La courbe commencera avec les prochains cours.' : "Pas d'historique de cours pour tes valeurs.");
   // Point de départ : le dernier cours avant la période. "1 jour" part de la clôture précédant la dernière séance, comme « Aujourd'hui ».
@@ -300,6 +300,7 @@ let pick = new Set();
 const shortName = n => Core.keyword(n);
 // Résultat si on vend tout maintenant : frais et taxe d'achat, plus 1 € par ordre de vente (n ordres)
 const SELL_FEE = 1, sellNow = (w, n) => gainHtml(w.gain - w.fees - n * SELL_FEE, w.cost + w.fees);
+const sellText = (w, n) => `Si je vends maintenant<br>avec ${euro(w.fees - w.tax + n * SELL_FEE)} de frais${w.tax >= .005 ? ` et ${euro(w.tax)} de taxe` : ''}`;
 // Gain depuis le premier achat, ventes et dividendes compris
 const sinceStart = p => p.total == null ? '' : `<span class="${cls(p.total)}">${Math.abs(p.total) < .005 ? '' : p.total > 0 ? 'Gain ' : 'Perte '}${euro(p.total, true)}${p.paid > 0 ? ` (${signed(p.total / p.paid * 100)} %)` : ''}</span>`;
 const cashed = p => Math.abs(p.real + p.div) < .01 || !p.q ? '' : `<small>dont ${euro(p.real + p.div, true)} déjà encaissés</small>`;
@@ -378,22 +379,22 @@ function renderWallet() {
   }
   $('tab-wallet').innerHTML = `${whoTop()}${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
       ${shutNote(w.held)}<dl class="lines"><div><dt>${allShut(w.held.map(p => p.key), live) && !w.held.some(p => sameDay(live(p.key).t * 1e3)) ? 'Dernière séance' : "Aujourd'hui"}</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
-      ${w.cost > 0 ? `<div><dt>Comme Trade Republic</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
-      ${w.cost > 0 ? `<div><dt>Si je vends maintenant</dt><dd>${sellNow(w, w.held.filter(p => p.gain != null).length)}</dd></div>` : ''}
+      ${w.cost > 0 ? `<div><dt>Sans les frais</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
+      ${w.cost > 0 ? `<div><dt>${sellText(w, w.held.filter(p => p.gain != null).length)}</dt><dd>${sellNow(w, w.held.filter(p => p.gain != null).length)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
       ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
       <button class="ic" data-act="hide" aria-pressed="${conf.hide}" aria-label="Masquer les montants"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>${conf.hide ? '<path d="M4 20L20 4"/>' : '<circle cx="12" cy="12" r="2.8"/>'}</svg></button></div>
     <h3>Évolution</h3><div id="w-curve"></div>
-    ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix payé. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
+    ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte sans les frais, et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix d\'achat. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
       const share = p.value == null || !full.value ? 0 : p.value / full.value * 100;
       return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${isShut(live(p.key)) ? `<small>${status(live(p.key))}</small>` : ''}${cashed(p)}</span>
-        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${p.gain == null ? '' : `<span class="sell"><small>Si je vends maintenant</small>${sellNow(p, 1)}</span>`}${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
+        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${p.gain == null ? '' : `<span class="sell"><small>${sellText(p, 1)}</small>${sellNow(p, 1)}</span>`}${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
     }).join('')
     + (w.sold.length ? '<h3>Déjà revendues</h3>' + w.sold.map(p => `<button class="row plain" data-act="open" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>Tout vendu</small></span><span class="v">${sinceStart(p)}</span></button>`).join('') : '')
     + (w.missing ? `<p class="note">${w.missing > 1 ? w.missing + ' positions ne sont pas comptées' : "Une position n'est pas comptée"} dans le total, faute de cours.</p>` : '')
     + (both.length ? `<p class="note">Attention : ${esc(both.map(p => p.n).join(', '))} vient de Trade Republic et de tes notes à la main. Supprime tes notes pour ne pas compter deux fois.</p>` : '')
     + `<div class="two"><button class="btn" data-act="import">Mettre à jour</button><button class="btn soft" data-act="search">Noter un achat</button></div>
-      <p class="note">Mêmes règles que Trade Republic : cours de LS Exchange et prix d'achat sans certains frais. Il peut rester 0,1 à 0,2 % d'écart. « Si je vends maintenant » compte tous les frais : ceux de l'achat, la taxe, et 1 € de vente par action. Le portefeuille reste sur ce téléphone.</p>`;
+      <p class="note">Cours de LS Exchange, la bourse de Trade Republic. Leur pourcentage peut être différent, car ils comptent parfois les frais d'achat. « Si je vends maintenant » compte 1 € à l'achat, 1 € à la vente et la taxe d'achat s'il y en a une. Le portefeuille reste sur ce téléphone.</p>`;
   if ($('w-pick')) $('w-pick').scrollLeft = scroll;
   renderCurve();
 }
@@ -528,7 +529,7 @@ function renderPosition() {
   $('d-since').hidden = !p || !Q[s];
   if (sheet.range === 'buy') $('d-since').hidden ? loadRange('1d') : showSince(true);
   $('d-pos').innerHTML = (p ? `<h3>Ma position</h3><dl class="facts"><div><dt>Quantité</dt><dd>${parts(p.q)}</dd></div><div><dt>Prix d'achat moyen</dt><dd>${p.cost > 0 ? euro(p.cost / p.q) : 'Inconnu'}</dd></div>
-      <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Comme Trade Republic</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div>${p.gain != null ? `<div><dt>Si je vends maintenant</dt><dd>${sellNow(p, 1)}</dd></div>` : ''}</dl>` : '')
+      <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte sans les frais</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div>${p.gain != null ? `<div><dt>${sellText(p, 1)}</dt><dd>${sellNow(p, 1)}</dd></div>` : ''}</dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
       <input class="field" id="tx-d" type="date" aria-label="Date" value="${new Date().toLocaleDateString('sv')}" max="${new Date().toLocaleDateString('sv')}"><input class="field" id="tx-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts"><input class="field" id="tx-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros"><label style="grid-column:1/-1">Frais en € (1 € par ordre, 0 pour un plan d'épargne)<input class="field" id="tx-f" inputmode="decimal" autocomplete="off" value="1"></label><button class="btn">Enregistrer</button></form>
       ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}${t.fee || t.tax ? `, dont ${euro((t.fee || 0) + (t.tax || 0))} de frais et taxe` : ''}</small></span><button class="link" data-act="move-tx" data-id="${esc(t.id)}">Changer</button><button class="link" data-act="del-ask" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;

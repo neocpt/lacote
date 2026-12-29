@@ -219,9 +219,9 @@ test("prix d'achat et cours comme Trade Republic", () => {
   const near = (a, b, e = .005) => eq(Math.abs(a - b) < e, true, a + ' au lieu de ' + b);
   const tx = [{ id: 'a', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', src: 'me', k: 't', q: 4, cash: -101 }, { id: 'b', d: '2026-12-28T10:00:00Z', s: 'B', n: 'B', src: 'tn', k: 't', q: .5, cash: -51.2, fee: 1, tax: .2 }];
   eq(C.addFees(tx), 1); eq(C.addFees(tx), 0); eq(tx[0].cash, -101);
-  const [a, b] = C.positions(C.likeTR(tx), t => t.s); near(a.cost, 100); near(b.cost, 51); eq(tx[1].cash, -51.2);
+  const [a, b] = C.positions(C.noFees(tx), t => t.s); near(a.cost, 100); near(b.cost, 50); near(C.positions(C.noFees(tx, true), t => t.s)[1].cost, 51); eq(tx[1].cash, -51.2);
   // Plan d'épargne (sans frais) et vente : rien à enlever
-  eq(C.uncounted({ k: 't', q: 1, cash: -50, fee: 0, tax: 0 }), 0); eq(C.uncounted({ k: 't', q: -1, cash: 49, fee: 1, tax: 0 }), 0);
+  for (const t of [{ k: 't', q: 1, cash: -50, fee: 0, tax: 0 }, { k: 't', q: -1, cash: 49, fee: 1, tax: 0 }]) eq(C.noFees([t])[0], t);
   // 15:40 à Berlin = 14:40 UTC en hiver, 13:40 en été
   const R = (d, l) => ({ info: { plotlines: [{ id: 'previousDay', value: 13 }] }, series: { intraday: { data: l.map(([h, p]) => [Date.parse(d + 'T' + h + ':00Z'), p]) } } });
   const x = C.exchange(R('2026-12-29', [['08:12', 13.2], ['08:14', 13.3], ['15:40', 13.26]])), T = s => Date.parse(s) / 1e3;
@@ -235,7 +235,7 @@ test("prix d'achat et cours comme Trade Republic", () => {
   eq(h.c, 'EUR'); eq(h.pts.map(p => p[0].slice(5) + '=' + p[1].toFixed(2)).join(), '12-24T23:59=10.00,12-28T21:00=10.00,12-28T22:59=13.00,12-29T07:14=13.30,12-29T14:40=13.26,12-29T14:41=13.26');
 });
 test('frais compris dans le montant : retrouvés quelle que soit la provenance', () => {
-  const op = o => ({ k: 't', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', q: 4, cash: -101, ...o }), base = (o, once) => { const l = [op(o)]; C.addFees(l, once); eq(l[0].cash, -101); return C.positions(C.likeTR(l), t => t.s)[0].cost; };
+  const op = o => ({ k: 't', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', q: 4, cash: -101, ...o }), base = (o, once) => { const l = [op(o)]; C.addFees(l, once); eq(l[0].cash, -101); return C.positions(C.noFees(l), t => t.s)[0].cost; };
   for (const src of ['me', 'tr', 'tn']) { eq(base({ src }), 100); eq(base({ src, fee: 0, tax: 0 }, true), 100); eq(base({ src, fee: 0, tax: 0 }), 101); eq(base({ src, fee: 1, tax: 0 }, true), 100); }
-  eq(base({ src: 'tr', q: .4 }), 101); eq(base({ src: 'tn', q: .4, fee: 1, tax: .2 }, true), 100.8);
+  eq(base({ src: 'tr', q: .4 }), 101); eq(base({ src: 'tn', q: .4, fee: 1, tax: .2 }, true).toFixed(2), '99.80');
 });

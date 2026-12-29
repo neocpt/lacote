@@ -208,10 +208,8 @@ const Core = {
     }
     return done;
   },
-  // Trade Republic calcule ses pourcentages sans la taxe, et sans les frais si l'achat est en parts entières (observé fin 2026).
-  // Même prix d'achat ici.
-  uncounted(t) { return t.k === 't' && t.q > 0 ? (t.tax || 0) + (Math.abs(t.q - Math.round(t.q)) < 1e-6 ? t.fee || 0 : 0) : 0; },
-  likeTR(tx) { return tx.map(t => { const x = Core.uncounted(t); return x ? { ...t, cash: t.cash + x } : t; }); },
+  // Achats au seul prix des actions, sans frais ni taxe (taxOnly : seule la taxe est enlevée). "tx" garde l'argent vraiment débité
+  noFees(tx, taxOnly) { return tx.map(t => { const x = t.k === 't' && t.q > 0 ? (t.tax || 0) + (taxOnly ? 0 : t.fee || 0) : 0; return x ? { ...t, cash: t.cash + x } : t; }); },
   // Achats enregistrés sans leurs frais à part, alors que le montant les comprend : notés à la main, importés, ou d'avant la lecture des notifications.
   // once : une seule fois, aussi ceux en parts entières marqués « 0 € de frais » avant la version 20
   addFees(tx, once) {
