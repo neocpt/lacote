@@ -99,7 +99,7 @@ form.add .field{margin:0;flex:1;min-width:0;width:auto}
 .tip b{font:inherit}
 .trend{margin:0;padding:12px 16px 0}.facts .full{grid-column:1/-1}.facts .meta{font:13px Roboto,system-ui,sans-serif}
 .total{background:var(--panel);border-block:1px solid var(--line);padding:14px 4px 16px 16px;display:flex}.total>div{flex:1}.total .chg{font-size:18px}
-.lines{margin:4px 0 0;padding:0}.lines div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.lines dt{color:var(--mute);font-size:14px;min-width:104px}.lines dd{margin:0;font:600 17px var(--num);font-variant-numeric:tabular-nums}
+.lines{margin:4px 0 0;padding:0}.lines div{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap}.lines dt{color:var(--mute);font-size:14px;min-width:172px}.lines dd{margin:0;font:600 17px var(--num);font-variant-numeric:tabular-nums}
 .pos{position:relative}.pos .share{position:absolute;left:16px;right:16px;bottom:0;height:3px;border-radius:2px;background:none}.share i{display:block;height:3px;border-radius:2px;background:var(--accent)}
 .two{display:flex;gap:8px;padding:12px 16px 0;flex-wrap:wrap}.two .btn{flex:1;white-space:nowrap}.btn.soft{background:var(--soft);color:var(--ink)}
 ol.steps{margin:0;padding:4px 16px 8px 36px}ol.steps li{padding:4px 0}
@@ -112,6 +112,7 @@ form.add{flex-wrap:wrap}form.add .btn{flex:1 0 auto}
 #tn-v .chip{max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .keys{display:flex;gap:18px;padding:4px 16px 2px;font-size:13.5px;color:var(--mute)}.keys i{display:inline-block;width:18px;border-top:2.5px solid var(--accent);vertical-align:middle;margin-right:6px}.keys i.alt{border-top:2px dashed var(--mute)}
 .trend b{font-variant-numeric:tabular-nums}
+.sell{grid-column:1/-1;display:flex;justify-content:space-between;gap:12px;align-items:baseline;margin-top:-6px;font:600 15px var(--num);font-variant-numeric:tabular-nums}.sell small{font-weight:400}
 .mini{grid-column:1/-1;display:block;min-height:78px;margin-top:-4px}.row .mini svg{display:block;width:100%;height:56px}
 .ranges .full{grid-column:1/-1}.keys i.dot{width:10px;height:10px;border:2px solid var(--ink);border-radius:50%}
 .shut{display:inline-block;border:1px solid var(--mute);border-radius:5px;padding:0 5px;color:var(--ink);font-weight:600;white-space:nowrap}

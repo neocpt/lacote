@@ -298,6 +298,8 @@ function drawCurve(pts, versus, oneDay, ref = "Prix d'achat") {
 // Valeurs choisies en haut de l'onglet ; vide : tout le portefeuille
 let pick = new Set();
 const shortName = n => Core.keyword(n);
+// Résultat si on vend tout maintenant : frais et taxe d'achat, plus 1 € par ordre de vente (n ordres)
+const SELL_FEE = 1, sellNow = (w, n) => gainHtml(w.gain - w.fees - n * SELL_FEE, w.cost + w.fees);
 // Gain depuis le premier achat, ventes et dividendes compris
 const sinceStart = p => p.total == null ? '' : `<span class="${cls(p.total)}">${Math.abs(p.total) < .005 ? '' : p.total > 0 ? 'Gain ' : 'Perte '}${euro(p.total, true)}${p.paid > 0 ? ` (${signed(p.total / p.paid * 100)} %)` : ''}</span>`;
 const cashed = p => Math.abs(p.real + p.div) < .01 || !p.q ? '' : `<small>dont ${euro(p.real + p.div, true)} déjà encaissés</small>`;
@@ -376,8 +378,8 @@ function renderWallet() {
   }
   $('tab-wallet').innerHTML = `${whoTop()}${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
       ${shutNote(w.held)}<dl class="lines"><div><dt>${allShut(w.held.map(p => p.key), live) && !w.held.some(p => sameDay(live(p.key).t * 1e3)) ? 'Dernière séance' : "Aujourd'hui"}</dt><dd>${gainHtml(w.value - w.before, w.before)}</dd></div>
-      ${w.cost > 0 ? `<div><dt>Depuis l'achat</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
-      ${w.cost > 0 && w.fees >= .01 ? `<div><dt>Avec les frais</dt><dd>${gainHtml(w.gain - w.fees, w.cost + w.fees)}</dd></div>` : ''}
+      ${w.cost > 0 ? `<div><dt>Comme Trade Republic</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
+      ${w.cost > 0 ? `<div><dt>Si je vends maintenant</dt><dd>${sellNow(w, w.held.filter(p => p.gain != null).length)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
       ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
       <button class="ic" data-act="hide" aria-pressed="${conf.hide}" aria-label="Masquer les montants"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>${conf.hide ? '<path d="M4 20L20 4"/>' : '<circle cx="12" cy="12" r="2.8"/>'}</svg></button></div>
@@ -385,13 +387,13 @@ function renderWallet() {
     ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix payé. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
       const share = p.value == null || !full.value ? 0 : p.value / full.value * 100;
       return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${isShut(live(p.key)) ? `<small>${status(live(p.key))}</small>` : ''}${cashed(p)}</span>
-        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
+        <span class="v">${p.value == null ? `<small>${resolveAt && !offline ? 'Cours introuvable' : 'Cours en attente'}</small>` : euro(p.value)}${sinceStart(p)}</span>${p.gain == null ? '' : `<span class="sell"><small>Si je vends maintenant</small>${sellNow(p, 1)}</span>`}${Q[p.key] ? `<span class="mini" data-k="${esc(p.key)}"></span>` : ''}<span class="share"><i style="width:${share.toFixed(1)}%"></i></span></button>`;
     }).join('')
     + (w.sold.length ? '<h3>Déjà revendues</h3>' + w.sold.map(p => `<button class="row plain" data-act="open" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>Tout vendu</small></span><span class="v">${sinceStart(p)}</span></button>`).join('') : '')
     + (w.missing ? `<p class="note">${w.missing > 1 ? w.missing + ' positions ne sont pas comptées' : "Une position n'est pas comptée"} dans le total, faute de cours.</p>` : '')
     + (both.length ? `<p class="note">Attention : ${esc(both.map(p => p.n).join(', '))} vient de Trade Republic et de tes notes à la main. Supprime tes notes pour ne pas compter deux fois.</p>` : '')
     + `<div class="two"><button class="btn" data-act="import">Mettre à jour</button><button class="btn soft" data-act="search">Noter un achat</button></div>
-      <p class="note">Mêmes règles que Trade Republic : cours de LS Exchange et prix d'achat sans certains frais. Il peut rester 0,1 à 0,2 % d'écart. Le portefeuille reste sur ce téléphone.</p>`;
+      <p class="note">Mêmes règles que Trade Republic : cours de LS Exchange et prix d'achat sans certains frais. Il peut rester 0,1 à 0,2 % d'écart. « Si je vends maintenant » compte tous les frais : ceux de l'achat, la taxe, et 1 € de vente par action. Le portefeuille reste sur ce téléphone.</p>`;
   if ($('w-pick')) $('w-pick').scrollLeft = scroll;
   renderCurve();
 }
@@ -526,7 +528,7 @@ function renderPosition() {
   $('d-since').hidden = !p || !Q[s];
   if (sheet.range === 'buy') $('d-since').hidden ? loadRange('1d') : showSince(true);
   $('d-pos').innerHTML = (p ? `<h3>Ma position</h3><dl class="facts"><div><dt>Quantité</dt><dd>${parts(p.q)}</dd></div><div><dt>Prix d'achat moyen</dt><dd>${p.cost > 0 ? euro(p.cost / p.q) : 'Inconnu'}</dd></div>
-      <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Gain ou perte</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div>${p.gain != null && p.fees >= .01 ? `<div><dt>Avec les frais</dt><dd>${gainHtml(p.gain - p.fees, p.cost + p.fees)}</dd></div>` : ''}</dl>` : '')
+      <div><dt>Valeur</dt><dd>${p.value == null ? '–' : euro(p.value)}</dd></div><div><dt>Comme Trade Republic</dt><dd>${p.gain == null ? '–' : gainHtml(p.gain, p.cost)}</dd></div>${p.gain != null ? `<div><dt>Si je vends maintenant</dt><dd>${sellNow(p, 1)}</dd></div>` : ''}</dl>` : '')
     + `<details${sheet.noting ? ' open' : ''}><summary>Noter un achat ou une vente</summary><form class="grid" id="tx-form"><select class="field" id="tx-k" aria-label="Achat ou vente"><option value="1">Achat</option><option value="-1">Vente</option></select>
       <input class="field" id="tx-d" type="date" aria-label="Date" value="${new Date().toLocaleDateString('sv')}" max="${new Date().toLocaleDateString('sv')}"><input class="field" id="tx-q" inputmode="decimal" autocomplete="off" placeholder="Nombre de parts" aria-label="Nombre de parts"><input class="field" id="tx-p" inputmode="decimal" autocomplete="off" placeholder="Prix par part en €" aria-label="Prix par part en euros"><label style="grid-column:1/-1">Frais en € (1 € par ordre, 0 pour un plan d'épargne)<input class="field" id="tx-f" inputmode="decimal" autocomplete="off" value="1"></label><button class="btn">Enregistrer</button></form>
       ${notes.map(t => `<div class="opt"><span>${t.q > 0 ? 'Achat' : 'Vente'} de ${parts(Math.abs(t.q))}<small class="meta">${day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' })}${t.src === 'tn' ? ', lu dans une notification' : ''}${t.fee || t.tax ? `, dont ${euro((t.fee || 0) + (t.tax || 0))} de frais et taxe` : ''}</small></span><button class="link" data-act="move-tx" data-id="${esc(t.id)}">Changer</button><button class="link" data-act="del-ask" data-id="${esc(t.id)}">Supprimer</button></div>`).join('')}</details>`;
