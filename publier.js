@@ -18,7 +18,7 @@ try {
 const apk = path.join('app', 'build', 'lacote.apk');
 fs.copyFileSync('app/build/outputs/apk/release/app-release.apk', apk);
 run('git', 'add', '-A');
-try { run('git', 'commit', '-q', '-m', `Version ${v} : ${note}`, '-m', 'Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>'); } catch { console.log('Rien de nouveau à enregistrer'); }
+try { run('git', 'commit', '-q', '-m', `Version ${v} : ${note}`); } catch { console.log('Rien de nouveau à enregistrer'); }
 run('git', 'tag', 'v' + v);
 run('git', 'push', '-q', 'origin', 'HEAD', 'v' + v);
 run('gh', 'release', 'create', 'v' + v, apk, '--title', 'Version ' + v, '--notes', note);
