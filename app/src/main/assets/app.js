@@ -323,8 +323,8 @@ function renderCash() {
 }
 function openCash() {
   const v = cashNow();
-  showSheet({ kind: 'cash' }, 'Mes espèces', `<p class="trend">Le montant écrit à côté d'« Espèces » dans Trade Republic.</p><form class="add" id="cash-form"><input class="field" id="cash-v" inputmode="decimal" autocomplete="off" placeholder="Solde en €" aria-label="Solde en euros" value="${v == null || conf.hide ? '' : String(v).replace('.', ',')}"><button class="btn">Enregistrer</button></form>
-    <p class="note">Ce solde reste sur ton téléphone.</p>`);
+  showSheet({ kind: 'cash' }, 'Mes espèces', `<p class="trend">Le montant écrit à côté d'« Espèces » dans Trade Republic.</p><form class="grid" id="cash-form"><label>Solde en €<input class="field" id="cash-v" inputmode="decimal" autocomplete="off" placeholder="0" value="${v == null || conf.hide ? '' : String(v).replace('.', ',')}"></label><label>À la fin du<input class="field" id="cash-d" type="date" value="${today()}" max="${today()}"></label><button class="btn">Enregistrer</button></form>
+    <p class="note">Avec une date passée, la courbe part de ce jour-là et tes achats depuis sont déduits. Un nouveau solde à la même date remplace l'ancien. Tout reste sur ton téléphone.</p>`);
   $('cash-v').focus();
 }
 // Valeurs choisies en haut de l'onglet ; vide : tout le portefeuille
@@ -1072,7 +1072,9 @@ document.addEventListener('submit', async e => {
   if (e.target.id === 'cash-form') {
     const x = $('cash-v').value.trim(), v = /^0+([.,]0*)?$/.test(x) ? 0 : Core.number(x.replace('€', ''));
     if (v == null) return toast('Écris ton solde, par exemple 210,50');
-    cash = { ...cash, marks: cash.marks.concat([[Date.now(), v]]) }; save('cash', cash); goBack(); toast('Espèces enregistrées'); return;
+    const d = $('cash-d').value || today(); if (d > today()) return toast('Choisis une date passée');
+    // Aujourd'hui : maintenant. Un autre jour : le soir, après les achats de la journée
+    cash = { ...cash, marks: cash.marks.filter(m => localDay(m[0]) !== d).concat([[d === today() ? Date.now() : +new Date(d + 'T23:59:59'), v]]) }; save('cash', cash); goBack(); toast('Espèces enregistrées'); return;
   }
   if (e.target.id === 'tx-form') {
     const n = Core.number($('tx-q').value), p = Core.number($('tx-p').value), dir = +$('tx-k').value, d = $('tx-d').value, had = wallet().held.find(x => x.key === sheet.s)?.q || 0;
