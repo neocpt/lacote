@@ -12,7 +12,7 @@ import java.time.ZoneOffset
 /** Stockage partagé entre l'interface, les alertes et les widgets. */
 object Data {
     /** Le portefeuille est dans un fichier à part, exclu des sauvegardes en ligne d'Android. */
-    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias", "symOf", "track", "quotes", "isin", "bot", "botKey", "ls")
+    private val PRIVATE = setOf("tx", "pos", "trn", "trnSeen", "alias", "symOf", "track", "quotes", "isin", "bot", "botKey", "ls", "cash")
 
     /** Rangés avec le reste jusqu'à la version 10 : ils disaient à la sauvegarde en ligne quelles actions sont détenues. */
     private val MOVED = setOf("symOf", "track", "quotes", "isin")

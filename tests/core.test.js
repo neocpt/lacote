@@ -184,6 +184,7 @@ test('sauvegarde relue, fichiers abîmés refusés', () => {
   const data = { watch: [{ s: 'A', n: 'A' }], alerts: [], saved: [], tx: [T(1, 'A', 1, -1)], conf: { off: [], feeds: [] }, symOf: {}, alias: {}, txTime: 0 }, f = x => JSON.stringify({ app: 'La Cote', v: 1, t: 5, data: { ...data, ...x } });
   eq(C.backup(f()).data.tx.length, 1);
   for (const x of [{ tx: 3 }, { tx: [{}] }, { tx: [{ ...data.tx[0], q: null }] }, { watch: null }, { conf: {} }, { saved: [{ url: 'javascript:1', title: '' }] }, { conf: { off: [], feeds: [{ id: 'a', n: 'a', u: 'http://a' }] } }]) eq(C.backup(f(x)), null);
+  eq(C.backup(f({ cash: { flows: [[1, 2]], marks: [], to: 1 } })).data.cash.flows[0][1], 2); eq(C.backup(f({ cash: { flows: [['x', 2]], marks: [], to: 1 } })), null);
   eq(C.backup('{}'), null); eq(C.backup('null'), null); eq(C.backup(f().slice(0, -5)), null); eq(C.backup(HEAD), null);
 });
 test('marché ouvert ou fermé', () => {
@@ -238,4 +239,23 @@ test('frais compris dans le montant : retrouvés quelle que soit la provenance',
   const op = o => ({ k: 't', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', q: 4, cash: -101, ...o }), base = (o, once) => { const l = [op(o)]; C.addFees(l, once); eq(l[0].cash, -101); return C.positions(C.noFees(l), t => t.s)[0].cost; };
   for (const src of ['me', 'tr', 'tn']) { eq(base({ src }), 100); eq(base({ src, fee: 0, tax: 0 }, true), 100); eq(base({ src, fee: 0, tax: 0 }), 101); eq(base({ src, fee: 1, tax: 0 }, true), 100); }
   eq(base({ src: 'tr', q: .4 }), 101); eq(base({ src: 'tn', q: .4, fee: 1, tax: .2 }, true).toFixed(2), '99.80');
+});
+test('espèces : fichier, solde écrit à la main, achats récents', () => {
+  const H = 'datetime,date,category,type,symbol,shares,price,amount,fee,tax', ms = s => Date.parse(s), none = { flows: [], marks: [], to: 0 };
+  const c = C.cashFlows([H, '2026-02-01T10:00:00Z,,CASH,CUSTOMER_INBOUND,,,,500.00,,', '2026-02-02T10:00:00Z,,TRADING,BUY,FR0000120271,1,100,-100.00,-1.00,-0.40', '2026-02-03T10:00:00Z,,CASH,CARD_TRANSACTION,,,,-8.60,,'].join('\n'));
+  eq(C.cashFlows('a,b\n1,2'), null); eq(C.balance(none, []), null);
+  const f = C.addFlows(none, c), tr = { k: 't', src: 'tr', d: '2026-02-02T10:00:00Z', cash: -101.4 }, tn = { k: 't', src: 'tn', d: '2026-02-05T10:00:00Z', cash: -51 };
+  let b = C.balance(f, [tr, tn]); eq(b.start, ms('2026-02-01T10:00:00Z'));
+  eq(['01T12', '02T12', '03T12', '04T12', '05T12'].map(d => b.at(ms(`2026-02-${d}:00Z`))).join(), '500,398.6,390,390,339');
+  // Même fichier importé deux fois : rien n'est compté deux fois
+  eq(C.balance(C.addFlows(f, c), [tr]).at(ms('2026-02-04T00:00Z')), 390);
+  // Un solde écrit fait foi : la suite part de lui, le passé remonte à partir de lui
+  b = C.balance({ ...f, marks: [[ms('2026-02-04T00:00Z'), 400]] }, [tr, tn]); eq(b.at(ms('2026-02-05T12:00Z')), 349); eq(b.at(ms('2026-02-01T12:00Z')), 510);
+  // Sans fichier : départ au premier solde écrit
+  b = C.balance({ ...none, marks: [[ms('2026-02-04T00:00Z'), 0]] }, [tn]); eq(b.start, ms('2026-02-04T00:00Z')); eq(b.at(ms('2026-02-05T12:00Z')), -51);
+});
+test('import : un achat noté à la main et présent dans le fichier ne compte qu\'une fois', () => {
+  const K = t => t.s || t.i, op = o => ({ k: 't', d: '2026-12-21T12:00:00Z', s: 'A', n: 'A', q: 4, cash: -101, src: 'me', ...o }), file = [op({ src: 'tr', d: '2026-12-21T15:30:00Z' })], left = l => C.reconcile(l, file, K).length;
+  eq(left([op({})]), 0); eq(left([op({}), op({})]), 1);                                   // deux achats notés, un seul dans le fichier
+  for (const x of [{ q: 3, cash: -76 }, { s: 'B' }, { d: '2026-11-21T12:00:00Z' }, { cash: -150 }, { q: -4, cash: 101 }]) eq(left([op(x)]), 1);
 });

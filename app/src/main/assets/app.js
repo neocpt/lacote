@@ -273,27 +273,59 @@ function renderCurve() {
   drawCurve(rows.flatMap((r, i) => versus ? [[r.d, cmp[i].me, cmp[i].etf]] : r.own || !i ? [[r.d, r.v, r.cost]] : []).filter((p, i, l) => close || !i || i === l.length - 1 || l[i + 1][0].slice(0, 10) !== p[0].slice(0, 10)), versus, cur[3] === 1);
 }
 // pts : [moment, ma courbe, courbe de comparaison]
-function drawCurve(pts, versus, oneDay, ref = "Prix d'achat") {
-  const box = $('w-chart'), W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2]]), lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
+// Sans courbe de comparaison : p[2] absent
+function drawCurve(pts, versus, oneDay, ref = "Prix d'achat", box = $('w-chart'), title = 'Courbe du portefeuille') {
+  const W = box.clientWidth || 360, H = 220, L = 16, R = 66, T = 52, B = 24, v = pts.flatMap(p => [p[1], p[2] ?? p[1]]), both = pts[0][2] != null, lo = Math.min(...v), hi = Math.max(...v), k = (hi - lo) || 1;
   const X = i => L + (W - L - R) * i / (pts.length - 1), Y = x => T + (H - T - B) * (1 - (x - lo) / k), eu = x => conf.hide ? '•••' : (versus ? signed(x, k < 10 ? 2 : 0) : nf(x, k < 10 ? 2 : 0)) + ' €';
   const line = n => pts.map((p, i) => (i ? 'L' : 'M') + X(i).toFixed(1) + ' ' + Y(p[n]).toFixed(1)).join('');
   const ms = msOf, long = ms(pts.at(-1)[0]) - ms(pts[0][0]) > 200 * 864e5;
   const same = oneDay || day(ms(pts[0][0])) === day(ms(pts.at(-1)[0])), when = d => same && !d.endsWith('T23:59') ? hm(ms(d)) : day(ms(d), long ? { month: 'short', year: 'numeric' } : undefined);
-  box.setAttribute('aria-label', conf.hide ? 'Courbe du portefeuille' : `Courbe du portefeuille, de ${eu(pts[0][1])} à ${eu(pts.at(-1)[1])}`);
+  box.setAttribute('aria-label', conf.hide ? title : `${title}, de ${eu(pts[0][1])} à ${eu(pts.at(-1)[1])}`);
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}" style="height:${H}px">${(hi > lo ? [lo, (lo + hi) / 2, hi] : [lo]).map(g => `<path d="M${L} ${Y(g)}H${W - R}" stroke="var(--line)" stroke-width="1"/><text x="${W - R + 6}" y="${Y(g) + 4}">${eu(g)}</text>`).join('')}
-    <path stroke="var(--mute)" stroke-width="1.6" stroke-dasharray="5 4" d="${line(2)}"/><path stroke="var(--accent)" stroke-width="2.2" d="${line(1)}"/>
+    ${both ? `<path stroke="var(--mute)" stroke-width="1.6" stroke-dasharray="5 4" d="${line(2)}"/>` : ''}<path stroke="var(--accent)" stroke-width="2.2" d="${line(1)}"/>
     <text x="${L}" y="${H - 5}">${esc(when(pts[0][0]))}</text><text x="${W - R}" y="${H - 5}" text-anchor="end">${esc(when(pts.at(-1)[0]))}</text><g></g></svg><div class="tip" hidden></div>`;
   const tip = box.querySelector('.tip'), cross = box.querySelector('g');
   const move = e => {
     const i = Math.max(0, Math.min(pts.length - 1, Math.round((e.clientX - box.getBoundingClientRect().left - L) / (W - L - R) * (pts.length - 1)))), p = pts[i];
     cross.innerHTML = `<path d="M${X(i)} ${T}V${H - B}" stroke="var(--mute)" stroke-width="1"/><circle cx="${X(i)}" cy="${Y(p[1])}" r="4.5" fill="var(--accent)" stroke="var(--bg)" stroke-width="2"/>`;
-    tip.innerHTML = `${euro(p[1], versus)}<small>${versus ? 'ETF' : ref} : ${euro(p[2], versus)}</small><small>${esc(day(ms(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }) + (p[0] >= fineFrom() && !p[0].endsWith('T23:59') ? ' à ' + hm(ms(p[0])) : ''))}</small>`; tip.hidden = false;
+    tip.innerHTML = `${euro(p[1], versus)}${both ? `<small>${versus ? 'ETF' : ref} : ${euro(p[2], versus)}</small>` : ''}<small>${esc(day(ms(p[0]), { day: 'numeric', month: 'short', year: 'numeric' }) + (p[0] >= fineFrom() && !p[0].endsWith('T23:59') ? ' à ' + hm(ms(p[0])) : ''))}</small>`; tip.hidden = false;
     tip.style.left = Math.max(8, Math.min(W - tip.offsetWidth - 8, X(i) - tip.offsetWidth / 2)) + 'px';
   };
   const out = () => { cross.innerHTML = ''; tip.hidden = true; };
   box.onpointerdown = move; box.onpointermove = move; box.onpointercancel = out;
   box.onpointerleave = e => { if (e.pointerType === 'mouse') out(); };
   box.hideTip = out;
+}
+/* Espèces du compte Trade Republic. flows : mouvements du fichier importé, marks : soldes écrits à la main, to : fin du fichier */
+const noCash = { flows: [], marks: [], to: 0 };
+let cash = load('cash', noCash);
+const cashNow = () => Core.balance(cash, tx)?.at(Date.now()) ?? null;
+function cashHtml() {
+  const v = cashNow();
+  if (v == null) return `<h3>Espèces</h3><p class="note">L'argent pas encore investi sur Trade Republic. Écris ton solde, ou importe leur fichier pour avoir toute la courbe d'un coup.</p>
+    <div class="two"><button class="btn" data-act="cash-edit">Écrire mon solde</button><button class="btn soft" data-act="import">Importer</button></div>`;
+  const last = Math.max(cash.to || 0, ...cash.marks.map(m => m[0]));
+  return `<h3>Espèces</h3><div class="price"><div class="big"><b>${euro(v)}</b></div></div><div id="c-curve"></div>
+    <p class="note">Vérifié le ${esc(day(last, { day: 'numeric', month: 'long' }))}. Tes achats et tes ventes sont comptés tout seuls. Après un dépôt, un retrait, des intérêts ou un paiement par carte, écris ton nouveau solde ou refais un import.</p>
+    <div class="two"><button class="btn soft" data-act="cash-edit">Corriger mon solde</button><button class="btn soft" data-act="import">Importer</button></div>`;
+}
+function renderCash() {
+  const box = $('c-curve'), b = box && Core.balance(cash, tx); if (!b) return;
+  // Un point par jour : le solde du soir
+  const all = [], end = new Date(); end.setHours(23, 59, 59, 999);
+  const d = new Date(b.start); d.setHours(23, 59, 59, 999);
+  for (; d <= end; d.setDate(d.getDate() + 1)) all.push([localDay(d) + 'T23:59', b.at(+d)]);
+  if (all.length < 2) { box.innerHTML = '<p class="note">La courbe commencera demain, puis avancera chaque jour. Pour voir le passé tout de suite, importe le fichier de Trade Republic.</p>'; return; }
+  const periods = PERIODS.filter(p => p[3] !== 1 && p[3] < all.length - 1), cur = periods.find(p => p[0] === conf.cr) || periods.at(-1), pts = cur[3] ? all.slice(-cur[3] - 1) : all;
+  box.innerHTML = `<p class="trend">${cur[2] ? 'Changement sur ' + cur[2] : 'Changement depuis le début'} : <b>${euro(pts.at(-1)[1] - pts[0][1], true)}</b></p><div class="chart" id="c-chart" role="img"></div>
+    ${periods.length > 1 ? `<div class="chips">${periods.map(p => `<button class="chip" data-act="c-period" data-k="${p[0]}" aria-pressed="${p === cur}">${p[1]}</button>`).join('')}</div>` : ''}`;
+  drawCurve(pts, false, false, '', $('c-chart'), 'Courbe des espèces');
+}
+function openCash() {
+  const v = cashNow();
+  showSheet({ kind: 'cash' }, 'Mes espèces', `<p class="trend">Le montant écrit à côté d'« Espèces » dans Trade Republic.</p><form class="add" id="cash-form"><input class="field" id="cash-v" inputmode="decimal" autocomplete="off" placeholder="Solde en €" aria-label="Solde en euros" value="${v == null || conf.hide ? '' : String(v).replace('.', ',')}"><button class="btn">Enregistrer</button></form>
+    <p class="note">Ce solde reste sur ton téléphone.</p>`);
+  $('cash-v').focus();
 }
 // Valeurs choisies en haut de l'onglet ; vide : tout le portefeuille
 let pick = new Set();
@@ -374,7 +406,8 @@ function renderWallet() {
   const w = pick.size ? wallet(pick) : full, scroll = $('w-pick')?.scrollLeft || 0, both = w.held.filter(p => p.src.has('me') && p.src.size > 1), top = notifTop();
   if (!full.held.length && !full.sold.length) {
     $('tab-wallet').innerHTML = `${whoTop()}${top}<div class="empty"><strong>Ton portefeuille est vide</strong>Importe tes achats depuis Trade Republic, ou note-les un par un.</div>
-      <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div><button class="more" data-act="pick">Restaurer une sauvegarde</button>`;
+      <div class="two"><button class="btn" data-act="import">Importer de Trade Republic</button><button class="btn soft" data-act="search">Noter un achat</button></div><button class="more" data-act="pick">Restaurer une sauvegarde</button>` + cashHtml();
+    renderCash();
     return;
   }
   $('tab-wallet').innerHTML = `${whoTop()}${top}${pickTop(full)}<div class="total"><div><span class="big"><b>${euro(w.value)}</b></span>
@@ -382,9 +415,10 @@ function renderWallet() {
       ${w.cost > 0 ? `<div><dt>Sans les frais</dt><dd>${gainHtml(w.gain, w.cost)}</dd></div>` : ''}
       ${w.cost > 0 ? `<div><dt>${sellText(w, w.held.filter(p => p.gain != null).length)}</dt><dd>${sellNow(w, w.held.filter(p => p.gain != null).length)}</dd></div>` : ''}
       ${Math.abs(w.real) >= .01 ? `<div><dt>Déjà revendu</dt><dd>${gainHtml(w.real, 0)}</dd></div>` : ''}
-      ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}</dl></div>
+      ${w.div >= .01 ? `<div><dt>Dividendes</dt><dd>${gainHtml(w.div, 0)}</dd></div>` : ''}
+      ${!pick.size && cashNow() != null ? `<div><dt>Avec mes espèces</dt><dd>${euro(w.value + cashNow())}</dd></div>` : ''}</dl></div>
       <button class="ic" data-act="hide" aria-pressed="${conf.hide}" aria-label="Masquer les montants"><svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/>${conf.hide ? '<path d="M4 20L20 4"/>' : '<circle cx="12" cy="12" r="2.8"/>'}</svg></button></div>
-    <h3>Évolution</h3><div id="w-curve"></div>
+    <h3>Évolution</h3><div id="w-curve"></div>${pick.size ? '' : cashHtml()}
     ${w.held.length ? '<h3>Mes positions</h3><p class="note">Gain ou perte sans les frais, et courbe de chaque action depuis que tu l\'as achetée. Pointillés : le prix d\'achat. Touche une action pour voir en grand.</p>' : ''}` + w.held.map(p => {
       const share = p.value == null || !full.value ? 0 : p.value / full.value * 100;
       return `<button class="row plain pos" data-act="${Q[p.key] ? 'open' : 'nothing'}" data-r="buy" data-s="${esc(p.key)}" data-n="${esc(p.n)}"><span><span class="n">${esc(p.n)}</span><small>${parts(p.q)}${share ? `, ${nf(share, 0)} % du total` : ''}</small>${isShut(live(p.key)) ? `<small>${status(live(p.key))}</small>` : ''}${cashed(p)}</span>
@@ -396,7 +430,7 @@ function renderWallet() {
     + `<div class="two"><button class="btn" data-act="import">Mettre à jour</button><button class="btn soft" data-act="search">Noter un achat</button></div>
       <p class="note">Cours de LS Exchange, la bourse de Trade Republic. Leur pourcentage peut être différent, car ils comptent parfois les frais d'achat. « Si je vends maintenant » compte 1 € à l'achat, 1 € à la vente et la taxe d'achat s'il y en a une. Le portefeuille reste sur ce téléphone.</p>`;
   if ($('w-pick')) $('w-pick').scrollLeft = scroll;
-  renderCurve();
+  renderCurve(); renderCash();
 }
 /* ---------- Achats et ventes lus dans les notifications ---------- */
 const listening = () => !!N && N.listening();
@@ -494,10 +528,10 @@ function openImport() {
   const last = load('txTime', 0);
   showSheet({ kind: 'import' }, 'Importer de Trade Republic', `<ol class="steps"><li>Ouvre Trade Republic avec le bouton ci-dessous.</li><li>Va dans ton profil, puis « Relevés » et « Export des transactions ». Les noms peuvent varier un peu.</li><li>Choisis toute la période, puis crée le fichier CSV.</li><li>Partage-le vers La Cote.</li></ol>
     <button class="btn wide" data-act="tr-export">Ouvrir Trade Republic</button><button class="btn wide soft" data-act="pick">J'ai déjà le fichier</button>
-    <p class="note" style="padding-top:14px">${last ? `Dernier import le ${day(last, { day: 'numeric', month: 'long' })}. ` : ''}${listening() ? 'Tes nouveaux achats et ventes sont lus dans les notifications. Refais un import de temps en temps pour corriger les oublis.' : "Trade Republic ne permet pas de lien automatique : refais l'import après un achat ou une vente."} Rien n'est compté deux fois. Ton IBAN et tes paiements par carte ne sont pas gardés.</p>`);
+    <p class="note" style="padding-top:14px">${last ? `Dernier import le ${day(last, { day: 'numeric', month: 'long' })}. ` : ''}${listening() ? 'Tes nouveaux achats et ventes sont lus dans les notifications. Refais un import de temps en temps pour corriger les oublis.' : "Trade Republic ne permet pas de lien automatique : refais l'import après un achat ou une vente."} Rien n'est compté deux fois. Pour la courbe des espèces, seuls la date et le montant de chaque mouvement sont gardés, sur ce téléphone : ni ton IBAN, ni le nom des magasins.</p>`);
 }
 /* ---------- Sauvegarde ---------- */
-const backupData = () => ({ watch, alerts, saved, tx, conf, symOf, alias, txTime: load('txTime', 0) });
+const backupData = () => ({ watch, alerts, saved, tx, conf, symOf, alias, cash, txTime: load('txTime', 0) });
 function saveBackup() {
   const text = JSON.stringify({ app: 'La Cote', v: 1, t: Date.now(), data: backupData() }), name = `la-cote-${today()}.json`;
   if (N) return N.saveFile(name, text);
@@ -511,16 +545,21 @@ function askRestore(b) {
     <p class="note" style="padding-top:12px">${tx.length || watch.length || alerts.length || saved.length ? `Elle remplacera ce qui est dans l'appli aujourd'hui : ${tx.length} opération${tx.length > 1 ? 's' : ''}, ${watch.length} valeur${watch.length > 1 ? 's' : ''} suivie${watch.length > 1 ? 's' : ''}, ${alerts.length} alerte${alerts.length > 1 ? 's' : ''}, ${saved.length} article${saved.length > 1 ? 's' : ''}.` : 'Tes réglages seront repris aussi.'}</p>
     <button class="btn wide" data-act="restore-ok">Restaurer</button><button class="btn wide soft" data-act="back">Annuler</button>`);
 }
+const takeFlows = c => { cash = Core.addFlows(cash, c); save('cash', cash); };
 window.onFile = text => {
   const b = Core.backup(text); if (b) return askRestore(b);
-  const l = Core.tradeRepublic(text);
+  const l = Core.tradeRepublic(text), flows = l && Core.cashFlows(text);
   if (!l) return toast("Ce fichier n'est ni l'export CSV de Trade Republic, ni une sauvegarde de La Cote");
   const known = new Set(tx.map(t => t.id)), fresh = l.filter(t => !known.has(t.id));
-  if (!fresh.length) return toast(l.length ? 'Ton portefeuille est déjà à jour' : 'Aucun achat trouvé dans ce fichier');
-  pending = fresh; pending.file = l;
+  if (!fresh.length) {
+    if (!flows?.flows.length) return toast(l.length ? 'Ton portefeuille est déjà à jour' : 'Aucun achat trouvé dans ce fichier');
+    takeFlows(flows); if (sheet) goBack(); go('wallet'); return toast('Espèces à jour');
+  }
+  pending = fresh; pending.file = l; pending.flows = flows;
   const n = fresh.filter(t => t.k === 't').length, v = fresh.filter(t => t.k === 'v').length;
   showSheet({ kind: 'confirm' }, 'Vérifier avant d\'importer', `<p class="trend"><b>${n}</b> achats et ventes, <b>${v}</b> versement${v > 1 ? 's' : ''} de dividendes, sur <b>${new Set(fresh.map(t => t.i)).size}</b> valeurs.</p>`
     + fresh.filter(t => t.k === 't').sort((a, b) => a.d < b.d ? 1 : -1).slice(0, 6).map(t => `<div class="row plain"><span><span class="n">${esc(t.n)}</span><small>${t.q > 0 ? 'Achat' : 'Vente'} du ${esc(day(Date.parse(t.d), { day: 'numeric', month: 'short', year: 'numeric' }))}</small></span><span class="v">${nf(Math.abs(t.cash), 2)} €</span></div>`).join('')
+    + (flows?.flows.length ? `<p class="note" style="padding-top:12px">Espèces après l'import : <b>${euro(Core.balance(Core.addFlows(cash, flows), tx).at(Date.now()))}</b>. Si ce n'est pas le montant de Trade Republic, tu pourras le corriger.</p>` : '')
     + '<button class="btn wide" data-act="import-ok">Importer</button>');
 };
 // "Ma position" dans la fiche d'une valeur
@@ -907,7 +946,7 @@ function openSettings() {
     ${N ? `<h3>Achats automatiques</h3><button class="row plain" data-act="listen"><span><span class="n">Lire les notifications de Trade Republic</span><small>${listening() ? 'Activé' : 'Désactivé'}</small></span></button>` : ''}
     <h3>Widgets</h3><div class="chips wrap">${[['index', 'Indice du jour'], ['list', 'Mes valeurs'], ['wallet', 'Mon portefeuille']].map(w => `<button class="chip" data-act="widget" data-k="${w[0]}">${w[1]}</button>`).join('')}</div>
     <p class="note">Le widget du portefeuille affiche tes montants sur l'écran d'accueil. L'œil de l'onglet Portefeuille les masque aussi là.</p>
-    ${tx.length ? '<h3>Portefeuille</h3><div class="opt"><span>Effacer toutes les opérations</span><button class="link" data-act="wipe-ask">Effacer</button></div>' : ''}
+    ${tx.length || cashNow() != null ? '<h3>Portefeuille</h3><div class="opt"><span>Effacer toutes les opérations et les espèces</span><button class="link" data-act="wipe-ask">Effacer</button></div>' : ''}
     <h3>Sauvegarde</h3><p class="note">${load('backupTime', 0) ? `Dernière sauvegarde le ${day(load('backupTime', 0), { day: 'numeric', month: 'long' })}.` : 'Aucune sauvegarde pour le moment.'} Le fichier contient ton portefeuille, ton suivi, tes alertes, tes articles et tes réglages. Range-le dans un endroit privé, par exemple ton Drive.</p>
     <div class="two"><button class="btn" data-act="backup">Sauvegarder</button><button class="btn soft" data-act="pick">Restaurer</button></div>
     <h3>Application</h3><div class="opt"><span>Version ${N ? esc(N.version()) : 'd\'essai'}</span><button class="link" data-act="check-update">Chercher une mise à jour</button></div>`);
@@ -947,10 +986,11 @@ const ACT = {
   'bot-forget': (d, b) => { if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Confirmer : retirer la clé'; return; } N.setBotKey(''); bot = {}; save('bot', bot); botError = ''; renderWallet(); toast('Clé retirée'); },
   'w-pick': d => { if (!d.s) pick.clear(); else if (!pick.delete(d.s)) pick.add(d.s); renderWallet(); },
   'w-mode': d => { conf.wm = d.k; save('conf', conf); renderCurve(); }, 'w-period': d => { conf.wr = d.k; save('conf', conf); renderCurve(); },
+  'cash-edit': openCash, 'c-period': d => { conf.cr = d.k; save('conf', conf); renderCash(); },
   backup: saveBackup,
   'restore-ok': () => {
     const d = sheet.b.data;
-    ({ watch, alerts, saved, tx, symOf, alias } = d); conf = { ...conf, ...d.conf };
+    ({ watch, alerts, saved, tx, symOf, alias } = d); cash = d.cash || noCash; save('cash', cash); conf = { ...conf, ...d.conf };
     for (const k of ['watch', 'alerts', 'saved', 'tx', 'symOf', 'alias', 'conf', 'txTime']) save(k, k === 'conf' ? conf : d[k]);
     mine.t = 0; news.t = 0; takeTrades(); share(); goBack(); go(tx.length ? 'wallet' : 'watch'); toast('Sauvegarde restaurée'); loadWallet(); refresh();
     if (N && (alerts.length || conf.remind)) N.askNotif();
@@ -960,6 +1000,7 @@ const ACT = {
   'import-ok': (d, b) => {
     if (!pending) return;
     b.disabled = true; const file = pending.file, end = Math.max(...file.map(t => Date.parse(t.d)));
+    if (pending.flows) takeFlows(pending.flows);
     tx = Core.reconcile(tx, file, keyOf).concat(pending); pending = null;
     todo.filter(x => x.t <= end).forEach(x => dropTrade(x.id)); save('tx', tx); save('txTime', Date.now());
     goBack(); go('wallet'); toast('Import terminé, recherche des cours…'); loadWallet().then(() => { tx = Core.reconcile(tx, file, keyOf); save('tx', tx); takeTrades(); share(); if (!sheet) render(); }); if (N && conf.remind) N.askNotif();
@@ -972,7 +1013,7 @@ const ACT = {
   'del-ask': (d, b) => { b.dataset.act = 'del-tx'; b.textContent = 'Confirmer'; },
   'del-tx': d => { tx = tx.filter(t => t.id !== d.id); save('tx', tx); share(); renderPosition(); },
   'wipe-ask': (d, b) => { b.dataset.act = 'wipe'; b.textContent = 'Confirmer : tout effacer'; },
-  wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; symOf = {}; alias = {}; save('symOf', symOf); save('alias', alias); save('tx', tx); save('txTime', 0); hist = noHist; save('hist', hist); share(); toast('Portefeuille effacé'); openSettings(); },
+  wipe: () => { load('trn', []).forEach(x => dropTrade(x.id)); todo = []; tx = []; symOf = {}; alias = {}; cash = noCash; save('cash', cash); save('symOf', symOf); save('alias', alias); save('tx', tx); save('txTime', 0); hist = noHist; save('hist', hist); share(); toast('Portefeuille effacé'); openSettings(); },
   widget: d => N ? N.addWidget(d.k) : toast('Disponible sur le téléphone'),
   'all-banks': (d, b) => { $('v-banks').querySelectorAll('.row[hidden]').forEach(r => r.hidden = false); b.remove(); },
   buy, install: (d, b) => { b.disabled = true; b.textContent = 'Téléchargement…'; N.install(upd.url); }, search: openSearch, settings: openSettings, refresh: () => refresh(true),
@@ -1027,6 +1068,11 @@ document.addEventListener('submit', async e => {
     alerts.push({ id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), s: sheet.s, n: sheet.n, c: q.type === 'INDEX' ? '' : q.c, p, op: pct ? '%' : p > q.p ? '>' : '<' });
     save('alerts', alerts); $('alert-price').value = ''; $('alert-price').blur(); renderAlerts(); toast('Alerte créée');
     if (N) N.askNotif();
+  }
+  if (e.target.id === 'cash-form') {
+    const x = $('cash-v').value.trim(), v = /^0+([.,]0*)?$/.test(x) ? 0 : Core.number(x.replace('€', ''));
+    if (v == null) return toast('Écris ton solde, par exemple 210,50');
+    cash = { ...cash, marks: cash.marks.concat([[Date.now(), v]]) }; save('cash', cash); goBack(); toast('Espèces enregistrées'); return;
   }
   if (e.target.id === 'tx-form') {
     const n = Core.number($('tx-q').value), p = Core.number($('tx-p').value), dir = +$('tx-k').value, d = $('tx-d').value, had = wallet().held.find(x => x.key === sheet.s)?.q || 0;

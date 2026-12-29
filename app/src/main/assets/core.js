@@ -93,6 +93,33 @@ const Core = {
     }
     return out;
   },
+  // Même fichier -> argent entré et sorti du compte : { from, to, flows: [[moment, montant]] }. Ni noms, ni marchands, ni IBAN.
+  cashFlows(text) {
+    const rows = Core.csv(text), num = x => { const v = parseFloat(x); return isFinite(v) ? v : 0; }, m = new Map(), days = [];
+    if (!rows.length || !['category', 'type', 'amount'].every(k => k in rows[0])) return null;
+    for (const r of rows) {
+      const t = Date.parse(r.datetime || r.date); if (isNaN(t)) continue;
+      days.push(t);
+      const trade = r.category.toUpperCase() === 'TRADING' && !num(r.amount), n = Math.abs(num(r.shares)) * (r.type.toUpperCase() === 'SELL' ? 1 : -1);
+      const v = (trade ? n * num(r.price) : num(r.amount)) + num(r.fee) + num(r.tax);
+      if (v) m.set(t, (m.get(t) || 0) + v);
+    }
+    return days.length ? { from: Math.min(...days), to: Math.max(...days), flows: [...m].sort((a, b) => a[0] - b[0]) } : null;
+  },
+  // Un nouvel import remplace la période qu'il couvre
+  addFlows(cash, c) { return { ...cash, to: Math.max(cash.to || 0, c.to), flows: cash.flows.filter(f => f[0] < c.from || f[0] > c.to).concat(c.flows).sort((a, b) => a[0] - b[0]) }; },
+  // Espèces : { start, at(moment) }, ou null si on n'en sait rien. marks : soldes écrits à la main [[moment, solde]], ils font foi.
+  // Après la fin du fichier importé, les achats et ventes connus de l'appli prennent le relais.
+  balance(cash, tx) {
+    const marks = [...cash.marks].sort((a, b) => a[0] - b[0]), first = marks[0];
+    if (!first && !cash.flows.length) return null;
+    const moves = cash.flows.concat(tx.filter(t => t.k === 't' && t.src !== 'tr').map(t => [Date.parse(t.d), t.cash]).filter(m => m[0] > (cash.to || 0)));
+    const sum = (a, b) => moves.reduce((x, m) => m[0] > a && m[0] <= b ? x + m[1] : x, 0);
+    return {
+      start: Math.min(cash.flows[0]?.[0] ?? Infinity, first?.[0] ?? Infinity),
+      at(ms) { const m = marks.findLast(m => m[0] <= ms); return Math.round((m ? m[1] + sum(m[0], ms) : first ? first[1] - sum(ms, first[0]) : sum(-Infinity, ms)) * 100) / 100; }
+    };
+  },
   // Nombre écrit à la française ou à l'anglaise ; sure = false si "1,234" peut vouloir dire deux choses
   amount(s) {
     let x = s.replace(/[\s\u00a0\u202f']/g, '');
@@ -169,12 +196,18 @@ const Core = {
     const l = [...hit.values()];
     return l.filter(a => !l.some(b => b.k !== a.k && (' ' + b.k + ' ').includes(' ' + a.k + ' ')));
   },
-  // Après un import : le fichier fait foi, on retire ce qui avait été lu dans les notifications
+  // Après un import : le fichier fait foi, on retire ce qui avait été lu dans les notifications ou noté à la main
   reconcile(tx, file, keyOf) {
     const real = file.filter(t => t.k === 't'), ms = t => Date.parse(t.d);
     if (!real.length) return tx;
     const min = Math.min(...file.map(ms)), max = Math.max(...file.map(ms)), used = new Set();
     return tx.filter(t => {
+      if (t.src === 'me' && t.k === 't') {
+        // Notée à la main : retirée seulement si le fichier contient la même opération
+        const m = real.find(r => !used.has(r) && keyOf(r) === keyOf(t) && Math.abs(r.q / t.q - 1) < 1e-3 && Math.abs(r.cash / t.cash - 1) < .05 && Math.abs(ms(r) - ms(t)) < 4 * 864e5);
+        if (m) used.add(m);
+        return !m;
+      }
       if (t.src !== 'tn') return true;
       if (ms(t) >= min && ms(t) <= max) return false;
       const m = real.find(r => !used.has(r) && r.q * t.q > 0 && Math.abs(ms(r) - ms(t)) < 4 * 864e5 && (keyOf(r) === keyOf(t) ? Math.abs(r.q / t.q - 1) < .02
@@ -354,7 +387,8 @@ const Core = {
       && list('saved', a => web(a.url) && s(a.title)) && list('tx', t => s(t.id) && s(t.d) && !isNaN(Date.parse(t.d)) && s(t.n) && (s(t.s) || s(t.i)) && ['t', 'c', 'v'].includes(t.k) && n(t.q) && n(t.cash) && [t.fee, t.tax].every(v => v === undefined || n(v)))
       && o(d.conf) && Array.isArray(d.conf.off) && Array.isArray(d.conf.feeds) && d.conf.feeds.every(f => o(f) && s(f.id) && s(f.n) && s(f.u) && f.u.startsWith('https://'))
       && o(d.symOf) && Object.values(d.symOf).every(v => o(v) && s(v.s)) && o(d.alias) && Object.values(d.alias).every(v => o(v) && s(v.s) && s(v.n)) && n(d.txTime);
-    return ok ? { t: x.t, data: d } : null;
+    const pairs = l => Array.isArray(l) && l.every(p => Array.isArray(p) && p.length === 2 && p.every(n)), c = d.cash;
+    return ok && (c === undefined || o(c) && pairs(c.flows) && pairs(c.marks) && n(c.to)) ? { t: x.t, data: d } : null;
   },
   // Devise de cotation -> { fx: symbole du taux, k: diviseur }
   fx(c) { return c === 'EUR' ? { fx: '', k: 1 } : c === 'GBp' ? { fx: 'EURGBP=X', k: 100 } : { fx: 'EUR' + c + '=X', k: 1 }; },
